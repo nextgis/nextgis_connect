@@ -4270,6 +4270,11 @@ Are you sure you want to continue?</source>
 <context>
     <name>QGISResourceJob</name>
     <message>
+        <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="384"/>
+        <source>The destination Web GIS server does not support point cloud uploads.</source>
+        <translation>Целевой сервер Веб ГИС не поддерживает выгрузку облаков точек.</translation>
+    </message>
+    <message>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="445"/>
         <source>create WMS connection</source>
         <translation>создание соединения WMS</translation>

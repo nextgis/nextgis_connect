@@ -369,7 +369,7 @@ class TestQgsNgwConnection(NgConnectTestCase):
 
         self.assertEqual(mock_invalidate.call_count, 1)
 
-    def test_all_features_require_supported_ngw_version(self) -> None:
+    def test_version_based_features_use_supported_versions(self) -> None:
         from nextgis_connect.legacy.settings import NgConnectSettings
         from nextgis_connect.platform.qgis.utils import (
             SupportStatus,
@@ -387,6 +387,9 @@ class TestQgsNgwConnection(NgConnectTestCase):
         )
 
         for feature in self.ngw_feature_class:
+            if feature.required_version is None:
+                continue
+
             required_version = str(feature.required_version)
             with self.subTest(
                 feature=feature.name,

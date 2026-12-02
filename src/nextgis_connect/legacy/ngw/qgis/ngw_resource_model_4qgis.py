@@ -249,12 +249,18 @@ class QGISResourceJob(NGWResourceModelJob):
     _lookup_tables_id: Dict[ValueRelation, int]
     _groups: Dict[QgsLayerTreeGroup, NGWGroupResource]
 
-    def __init__(self, ngw_version=None):
+    def __init__(self, ngw_version: Optional[str] = None) -> None:
+        """Initialize the resource job and its per-job upload state.
+
+        :param ngw_version: NGW version string, if already available.
+        :return: None.
+        """
         super().__init__()
 
         self.ngw_version = ngw_version
         self._feedback = QgsRasterBlockFeedback()
         self._copc_conversion = CopcConversion()
+        self._point_cloud_supported_connections: Set[str] = set()
 
         self._value_relations = set()
         self._lookup_tables_id = {}
@@ -365,6 +371,41 @@ class QGISResourceJob(NGWResourceModelJob):
             f'Layer "{qgs_vector_layer.name()}" without geometry '
             f"requires NextGIS Web {required_version} or newer"
         )
+
+    def _ensure_point_cloud_supported(
+        self, connection: QgsNgwConnection
+    ) -> None:
+        """Require point-cloud support on the destination server.
+
+        Reuse a successful check for the same connection within this job.
+
+        :param connection: Connection to the destination NGW server.
+        :return: None. The method returns normally only if support is confirmed.
+        :raises NgConnectError: If support is unavailable, the check fails,
+            or the job is canceled.
+        """
+        self._raise_if_canceled()
+        connection_id = connection.connection_id
+        if connection_id in self._point_cloud_supported_connections:
+            return
+
+        supported = connection.has_support_for_feature(
+            NgwServerFeature.POINT_CLOUD_LAYER, feedback=self._feedback
+        )
+        self._raise_if_canceled()
+        if not supported:
+            # fmt: off
+            message = QCoreApplication.translate(
+                "QGISResourceJob",
+                "The destination Web GIS server does not support point cloud uploads."
+            )
+            # fmt: on
+            raise NgConnectError(
+                "NGW resource type point_cloud_layer is not registered",
+                user_message=message,
+            )
+
+        self._point_cloud_supported_connections.add(connection_id)
 
     def importQGISMapLayer(self, qgs_map_layer, ngw_parent_resource):
         self._raise_if_canceled()
@@ -670,14 +711,20 @@ class QGISResourceJob(NGWResourceModelJob):
     ) -> NGWPointCloudLayer:
         """Create an NGW resource from a QGIS point-cloud layer.
 
+        Check the destination server before preparing the COPC file.
+
         :param qgs_point_cloud_layer: Layer to prepare and upload. Its assigned
             CRS is used only if the prepared COPC has no CRS.
         :param ngw_parent_resource: Destination NGW resource group.
         :return: Newly created NGW point-cloud layer.
         :raises DataPreparationError: If the source cannot be prepared or no
             unique NGW SRS can be resolved.
+        :raises NgConnectError: If the server does not support point clouds,
+            the upload fails, or the job is canceled.
         """
-        self._raise_if_canceled()
+        self._ensure_point_cloud_supported(
+            ngw_parent_resource.res_factory.connection
+        )
         new_layer_name = self.unique_resource_name(
             qgs_point_cloud_layer.name(), ngw_parent_resource
         )
@@ -1634,7 +1681,22 @@ class QGISResourcesUploader(QGISResourceJob):
         self._raise_if_canceled()
 
     def _check_quote(self, add_map: bool = False) -> None:
+        """Check point-cloud support and resource quotas before uploading.
+
+        Skip the quota check if its endpoint returns HTTP 404.
+
+        :param add_map: Whether to include a web map in the quota calculation.
+        :return: None. The method returns normally if upload can proceed.
+        :raises NgConnectError: If a check fails or the job is canceled.
+        """
+
         def resource_type_for_layer(node: QgsLayerTreeNode) -> Optional[str]:
+            """Determine which NGW resource type a layer would create.
+
+            :param node: Layer node in the QGIS layer tree.
+            :return: NGW resource type identifier, or None if the layer
+                cannot be uploaded.
+            """
             layer = cast(QgsLayerTreeLayer, node).layer()
             if (
                 layer is None
@@ -1661,7 +1723,7 @@ class QGISResourcesUploader(QGISResourceJob):
                     )
                 return "raster_layer"
             if isinstance(layer, QgsPointCloudLayer):
-                return "point_cloud_layer"
+                return NGWPointCloudLayer.type_id
             if isinstance(layer, QgsPluginLayer):
                 return "basemap_layer"
             return None
@@ -1691,8 +1753,12 @@ class QGISResourcesUploader(QGISResourceJob):
             counter["webmap"] = 1
         del counter[None]
 
+        connection = self.parent_group_resource.res_factory.connection
+        if NGWPointCloudLayer.type_id in counter:
+            self._ensure_point_cloud_supported(connection)
+
         try:
-            self.parent_group_resource.res_factory.connection.post(
+            connection.post(
                 "/api/component/resource/check_quota",
                 counter,
                 feedback=self._feedback,
