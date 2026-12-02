@@ -20,8 +20,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from nextgis_connect.legacy.ngw.qgis.qgis_ngw_connection import (
-    QgsNgwConnection,
+from nextgis_connect.legacy.ngw.core.ngw_resource import API_RESOURCE_URL
+from nextgis_connect.legacy.ngw_connection.application.connections_manager import (
+    NgwConnectionsManager,
 )
 from nextgis_connect.platform.qgis.errors import (
     DataPreparationError,
@@ -48,6 +49,7 @@ from qgis.PyQt.QtCore import (
 )
 
 NGW_CONNECTION_ID_PROPERTY = "ngw_connection_id"
+NGW_INSTANCE_ID_PROPERTY = "ngw_instance_id"
 NGW_RESOURCE_ID_PROPERTY = "ngw_resource_id"
 COPC_SUFFIX = ".copc.laz"
 
@@ -205,11 +207,15 @@ class PointCloudUploadPreparer:
         self._download_progress_callback = download_progress_callback
 
     def prepare(self, layer: QgsPointCloudLayer) -> PreparedPointCloudFile:
-        """Prepare a point-cloud layer for upload.
+        """Prepare a COPC payload from the layer's current source.
 
-        :param layer: Source QGIS point-cloud layer.
-        :return: COPC payload and its cleanup ownership.
-        :raises DataPreparationError: If the source cannot produce a COPC file.
+        For a remote source without explicit authentication, a matching
+        saved NextGIS Web connection can supply the authentication config.
+
+        :param layer: Point-cloud layer whose current source will be uploaded.
+        :return: COPC file path and the temporary directory to clean up, if any.
+        :raises DataPreparationError: If the layer is invalid or its source
+            cannot be accessed or prepared as COPC.
         :raises NgConnectError: If preparation is canceled.
         """
         self._raise_if_canceled()
@@ -218,8 +224,14 @@ class PointCloudUploadPreparer:
         source_path, source_url, auth_config_id = self._source(layer)
         if source_path is not None:
             return self._prepare_source_file(source_path)
+        if source_url is None:
+            raise DataPreparationError(
+                f"Cannot access point-cloud source for layer {layer.name()}"
+            )
 
-        return self._prepare_remote_source(layer, source_url, auth_config_id)
+        if not auth_config_id and not source_url.userInfo():
+            auth_config_id = self._linked_ngw_auth_config(layer, source_url)
+        return self._prepare_remote_source(source_url, auth_config_id)
 
     @staticmethod
     def _validate_layer(layer: QgsPointCloudLayer) -> None:
@@ -237,35 +249,26 @@ class PointCloudUploadPreparer:
 
     def _prepare_remote_source(
         self,
-        layer: QgsPointCloudLayer,
-        source_url: Optional[QUrl],
+        source_url: QUrl,
         auth_config_id: str,
     ) -> PreparedPointCloudFile:
-        """Download and prepare a remote point-cloud source.
+        """Download the current source and prepare it as COPC.
 
-        :param layer: Source layer, possibly linked to an NGW resource.
-        :param source_url: Direct source URL when available.
-        :param auth_config_id: QGIS authentication configuration for the URL.
-        :return: COPC payload and its cleanup ownership.
-        :raises DataPreparationError: If the remote source cannot be accessed.
+        :param source_url: Current source URL of the layer.
+        :param auth_config_id: QGIS authentication config ID, or an empty
+            string if no config should be applied.
+        :return: COPC file path and the temporary directory to clean up.
+        :raises DataPreparationError: If the source cannot be downloaded or
+            prepared as COPC.
+        :raises NgConnectError: If preparation is canceled.
         """
         temporary_directory = self._temporary_directory()
         try:
-            if self._is_ngw_layer(layer):
-                source_path = self._download_ngw_copc(
-                    layer, temporary_directory
-                )
-            elif source_url is not None:
-                source_path = self._download_source(
-                    source_url,
-                    auth_config_id,
-                    temporary_directory,
-                )
-            else:
-                raise DataPreparationError(
-                    f"Cannot access point-cloud source for layer {layer.name()}"
-                )
-
+            source_path = self._download_source(
+                source_url,
+                auth_config_id,
+                temporary_directory,
+            )
             return self._prepare_source_file(source_path, temporary_directory)
         except Exception:
             shutil.rmtree(temporary_directory, ignore_errors=True)
@@ -293,29 +296,28 @@ class PointCloudUploadPreparer:
     ) -> Tuple[Optional[Path], Optional[QUrl], str]:
         """Extract a local path or remote URL from a point-cloud URI.
 
-        :param layer: Layer whose provider URI is inspected.
-        :return: Local path, remote URL, and optional QGIS auth configuration.
-        """
-        source_reference = self._source_reference(layer.source(), "")
-        if source_reference[0] is not None or source_reference[1] is not None:
-            return source_reference
+        Decode the provider URI first so that an embedded ``authcfg``
+        parameter is extracted before the URL is parsed.
 
+        :param layer: Layer whose provider URI is inspected.
+        :return: A triple containing the local path or ``None``, the remote
+            URL or ``None``, and the QGIS authentication config ID or an
+            empty string.
+        """
+        source = layer.source()
         provider_metadata = QgsProviderRegistry.instance().providerMetadata(
             layer.providerType()
         )
         if provider_metadata is None:
-            return None, None, ""
+            return self._source_reference(source, "")
 
         try:
-            uri_parts = provider_metadata.decodeUri(layer.source())
+            uri_parts: Dict[str, Any] = provider_metadata.decodeUri(source)
         except Exception:
-            return None, None, ""
+            return self._source_reference(source, "")
 
-        source_value = uri_parts.get("path") or uri_parts.get("url")
+        source_value = uri_parts.get("path") or uri_parts.get("url") or source
         auth_config_id = str(uri_parts.get("authcfg") or "")
-        if not source_value:
-            return None, None, auth_config_id
-
         return self._source_reference(str(source_value), auth_config_id)
 
     @staticmethod
@@ -325,16 +327,21 @@ class PointCloudUploadPreparer:
     ) -> Tuple[Optional[Path], Optional[QUrl], str]:
         """Classify a source value as a local file or supported remote URL.
 
-        :param source: Provider source value to inspect.
-        :param auth_config_id: QGIS authentication configuration for the source.
-        :return: Local path, remote URL, and the authentication configuration.
+        :param source: Candidate file path or HTTP(S) URL.
+        :param auth_config_id: QGIS authentication config ID, or an empty string.
+        :return: A triple containing the existing local file path or ``None``,
+            the HTTP(S) URL or ``None``, and the unchanged config ID.
         """
         source_path = Path(source)
         if source_path.is_file():
             return source_path, None, auth_config_id
 
         source_url = QUrl(source)
-        if source_url.isValid() and source_url.scheme() in ("http", "https"):
+        if (
+            source_url.isValid()
+            and source_url.scheme() in ("http", "https")
+            and source_url.host()
+        ):
             return None, source_url, auth_config_id
 
         return None, None, auth_config_id
@@ -349,47 +356,57 @@ class PointCloudUploadPreparer:
         return path.name.casefold().endswith(COPC_SUFFIX)
 
     @staticmethod
-    def _is_ngw_layer(layer: QgsPointCloudLayer) -> bool:
-        """Return whether a layer has NGW resource metadata.
-
-        :param layer: Layer whose custom properties are inspected.
-        :return: ``True`` when the layer references an NGW resource.
-        """
-        return (
-            layer.customProperty(NGW_CONNECTION_ID_PROPERTY) is not None
-            and layer.customProperty(NGW_RESOURCE_ID_PROPERTY) is not None
-        )
-
-    def _download_ngw_copc(
-        self,
+    def _linked_ngw_auth_config(
         layer: QgsPointCloudLayer,
-        temporary_directory: Path,
-    ) -> Path:
-        """Download the canonical COPC stream from an NGW resource.
+        source_url: QUrl,
+    ) -> str:
+        """Look up authentication for a verified NextGIS Web COPC source.
 
-        :param layer: Layer carrying NGW resource metadata.
-        :param temporary_directory: Directory for the downloaded COPC file.
-        :return: Downloaded COPC file path.
-        :raises DataPreparationError: If the NGW resource identifier is invalid.
+        The layer's saved connection and resource must match the current URL.
+        URLs with query parameters are excluded from this fallback.
+
+        :param layer: Point-cloud layer carrying the saved connection,
+            instance, and resource identifiers.
+        :param source_url: Current HTTP(S) source URL to verify.
+        :return: The matching connection's QGIS authentication config ID, or
+            an empty string if the link cannot be verified or has no config.
         """
-        connection_id = layer.customProperty(NGW_CONNECTION_ID_PROPERTY)
-        resource_id = layer.customProperty(NGW_RESOURCE_ID_PROPERTY)
         try:
-            normalized_resource_id = int(resource_id)
-        except (TypeError, ValueError) as error:
-            raise DataPreparationError(
-                "Point-cloud NGW resource ID is invalid"
-            ) from error
+            resource_id = int(
+                str(layer.customProperty(NGW_RESOURCE_ID_PROPERTY))
+            )
+        except ValueError:
+            return ""
 
-        connection = QgsNgwConnection(str(connection_id)).connection
-        source_url = QUrl(
-            f"{connection.url}/api/resource/{normalized_resource_id}/point_cloud.copc.laz"
-        )
-        output_path = temporary_directory / "point_cloud.copc.laz"
-        self._download(
-            source_url, connection.auth_config_id or "", output_path
-        )
-        return output_path
+        expected_path = f"{API_RESOURCE_URL(resource_id)}/point_cloud.copc.laz"
+        if (
+            resource_id <= 0
+            or source_url.hasQuery()
+            or source_url.path(QUrl.ComponentFormattingOption.FullyEncoded)
+            != expected_path
+        ):
+            return ""
+
+        connection_id = layer.customProperty(NGW_CONNECTION_ID_PROPERTY)
+        instance_id = layer.customProperty(NGW_INSTANCE_ID_PROPERTY)
+        if not connection_id or not instance_id:
+            return ""
+
+        connection = NgwConnectionsManager().connection(str(connection_id))
+        if connection is None or instance_id != connection.domain_uuid:
+            return ""
+
+        connection_url = QUrl(connection.url)
+        default_port = 443 if source_url.scheme() == "https" else 80
+        if (
+            connection_url.scheme() != source_url.scheme()
+            or connection_url.host() != source_url.host()
+            or connection_url.port(default_port)
+            != source_url.port(default_port)
+        ):
+            return ""
+
+        return connection.auth_config_id or ""
 
     def _download_source(
         self,
@@ -422,13 +439,14 @@ class PointCloudUploadPreparer:
         :param source_url: URL to download.
         :param auth_config_id: QGIS authentication configuration for the URL.
         :param output_path: Destination path for the streamed data.
+        :return: None. The downloaded data is written to ``output_path``.
         :raises DataPreparationError: If the download fails or returns no data.
         :raises NgConnectError: If the download is canceled.
         """
         self._raise_if_canceled()
         loop = QEventLoop()
         errors: List[str] = []
-        completed = []
+        completed: List[bool] = []
         downloader = QgsFileDownloader(
             source_url,
             str(output_path),
@@ -472,21 +490,35 @@ class PointCloudUploadPreparer:
     ) -> None:
         """Validate the terminal state of a file download.
 
+        Use a sanitized error message when the source URL contains user
+        information or query parameters that the downloader might disclose.
+
         :param source_url: URL requested from the QGIS network stack.
         :param output_path: Expected local destination path.
         :param completed: Completion signals received from the downloader.
         :param errors: Error messages received from the downloader.
-        :raises DataPreparationError: If the download did not produce a file.
+        :return: None. A successful download leaves a non-empty output file.
+        :raises DataPreparationError: If the downloader reports an error,
+            does not signal completion, or leaves a missing or empty file.
         """
-        if errors:
+        has_sensitive_url_parts = (
+            bool(source_url.userInfo()) or source_url.hasQuery()
+        )
+        if errors and not has_sensitive_url_parts:
             raise DataPreparationError("; ".join(errors))
         if (
-            not completed
+            errors
+            or not completed
             or not output_path.is_file()
             or output_path.stat().st_size == 0
         ):
+            display_url = source_url.toString(
+                QUrl.UrlFormattingOption.RemoveUserInfo
+                | QUrl.UrlFormattingOption.RemoveQuery
+                | QUrl.UrlFormattingOption.RemoveFragment
+            )
             raise DataPreparationError(
-                f"Cannot download point-cloud source {source_url.toString()}"
+                f"Cannot download point-cloud source {display_url}"
             )
 
     def _convert_to_copc(
