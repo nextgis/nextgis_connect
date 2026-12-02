@@ -17,10 +17,11 @@
 import unittest
 from unittest.mock import Mock, patch
 
+from qgis.core import QgsFeedback
 from qgis.PyQt.QtCore import QByteArray, QTimer
 from qgis.PyQt.QtNetwork import QNetworkReply, QSslError
 
-from nextgis_connect.platform.qgis.errors import NgwError
+from nextgis_connect.platform.qgis.errors import ErrorCode, NgwError
 from tests.ng_connect_testcase import NgConnectTestCase, TestConnection
 
 
@@ -368,6 +369,37 @@ class TestQgsNgwConnection(NgConnectTestCase):
             model.resetModel(self.qgs_ngw_connection_class(connection_id))
 
         self.assertEqual(mock_invalidate.call_count, 1)
+
+    def test_point_cloud_support_comes_from_resource_blueprint(self) -> None:
+        connection = self.qgs_ngw_connection_class(
+            self.connection_id(TestConnection.SandboxGuest)
+        )
+        feedback = QgsFeedback()
+        feature = self.ngw_feature_class.POINT_CLOUD_LAYER
+
+        for resources, expected in (
+            ({"resource_group": {}, "point_cloud_layer": {}}, True),
+            ({"resource_group": {}}, False),
+        ):
+            with self.subTest(resources=resources), patch.object(
+                connection, "get", return_value={"resources": resources}
+            ) as get:
+                self.assertIs(
+                    connection.has_support_for_feature(
+                        feature, feedback=feedback
+                    ),
+                    expected,
+                )
+                get.assert_called_once_with(
+                    "/api/component/resource/blueprint", feedback=feedback
+                )
+
+        with patch.object(
+            connection, "get", return_value={"resources": []}
+        ), self.assertRaises(NgwError) as error:
+            connection.has_support_for_feature(feature)
+
+        self.assertEqual(error.exception.code, ErrorCode.IncorrectAnswer)
 
     def test_version_based_features_use_supported_versions(self) -> None:
         from nextgis_connect.legacy.settings import NgConnectSettings
