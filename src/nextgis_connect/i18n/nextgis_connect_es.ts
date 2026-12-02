@@ -659,6 +659,19 @@ La edición puede romper referencias existentes.</translation>
     </message>
 </context>
 <context>
+    <name>CopcConversion</name>
+    <message>
+        <location filename="../legacy/ngw/qgis/point_cloud_upload_preparer.py" line="65"/>
+        <source>Could not convert the point cloud to COPC</source>
+        <translation>No se pudo convertir la nube de puntos a COPC</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/qgis/point_cloud_upload_preparer.py" line="141"/>
+        <source>COPC conversion was canceled</source>
+        <translation>Se canceló la conversión a COPC</translation>
+    </message>
+</context>
+<context>
     <name>CurrentUserCheck</name>
     <message>
         <location filename="../legacy/ngw_connection/application/diagnostics/checks/current_user.py" line="87"/>
@@ -2100,7 +2113,68 @@ Si la capa contiene cambios importantes que no se enviaron al servidor, se perde
     </message>
 </context>
 <context>
-    <name>NgConnectDock</name>
+    <name>NGWPointCloudLayer</name>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="71"/>
+        <source>This QGIS installation does not support point-cloud layers.</source>
+        <translation>Esta instalación de QGIS no admite capas de nubes de puntos.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="87"/>
+        <source>This QGIS version cannot add point-cloud layers using this authentication method. Use Basic authentication or update QGIS.</source>
+        <translation>Esta versión de QGIS no puede añadir capas de nubes de puntos mediante este método de autenticación. Use autenticación Básica o actualice QGIS.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="101"/>
+        <source>A secure HTTPS connection is required to add an authenticated point-cloud layer.</source>
+        <translation>Se requiere una conexión HTTPS segura para añadir una capa de nube de puntos autenticada.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="114"/>
+        <source>Adding this point-cloud layer requires storing credentials in its source URL.</source>
+        <translation>Para añadir esta capa de nube de puntos es necesario guardar las credenciales en su URL de origen.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="128"/>
+        <source>Could not load credentials for the point-cloud layer.</source>
+        <translation>No se pudieron cargar las credenciales para la capa de nube de puntos.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="158"/>
+        <source>Could not determine the coordinate system of point-cloud layer &quot;{}&quot;.</source>
+        <translation>No se pudo determinar el sistema de coordenadas de la capa de nube de puntos «{}».</translation>
+    </message>
+</context>
+<context>
+    <name>PointCloudSrs</name>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="61"/>
+        <source>Cannot upload point-cloud layer &quot;{}&quot;.</source>
+        <translation>No se pudo cargar la capa de nube de puntos «{}».</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="74"/>
+        <source>The point-cloud file has no coordinate system. Assign its coordinate system to the layer in QGIS and try again.</source>
+        <translation>El archivo de nube de puntos no tiene un sistema de coordenadas. Asigne a la capa su sistema de coordenadas en QGIS y vuelva a intentarlo.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="87"/>
+        <source>The coordinate system &quot;{}&quot; is not registered in Web GIS. Add it in the &quot;Spatial reference systems&quot; section or ask your administrator, then try again.</source>
+        <translation>El sistema de coordenadas «{}» no está registrado en Web GIS. Añádalo en la sección «Sistemas de referencia espacial» o póngase en contacto con el administrador y vuelva a intentarlo.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="98"/>
+        <source>Several registered coordinate systems match &quot;{}&quot;: {}. Upload the file in the Web GIS web interface and select the coordinate system explicitly.</source>
+        <translation>Varios sistemas de coordenadas registrados coinciden con «{}»: {}. Cargue el archivo desde la interfaz web de Web GIS y seleccione explícitamente el sistema de coordenadas.</translation>
+    </message>
+</context>
+<context>
+<name>NgConnectDock</name>
+    <message>
+        <location filename="../legacy/shell/presentation/dock/ng_connect_dock.py" line="4060"/>
+        <source>This QGIS version cannot securely authenticate remote point-cloud layers. Replacing the source requires storing the connection credentials in the layer source. The credentials may be saved in the QGIS project or exposed in QGIS logs.</source>
+        <translation>Esta versión de QGIS no puede autenticar de forma segura capas remotas de nubes de puntos. Reemplazar el origen requiere guardar las credenciales de conexión en el origen de la capa. Las credenciales pueden guardarse en el proyecto QGIS o exponerse en los registros de QGIS.</translation>
+    </message>
     <message>
         <location filename="../legacy/shell/presentation/dock/ng_connect_dock.py" line="6020"/>
         <source>Close</source>
@@ -4191,6 +4265,11 @@ Are you sure you want to continue?</source>
 <context>
     <name>QGISResourceJob</name>
     <message>
+        <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="384"/>
+        <source>The destination Web GIS server does not support point cloud uploads.</source>
+        <translation>El servidor Web GIS de destino no admite la carga de nubes de puntos.</translation>
+    </message>
+    <message>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="445"/>
         <source>create WMS connection</source>
         <translation>crear conexión WMS</translation>
@@ -4219,6 +4298,16 @@ Are you sure you want to continue?</source>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="837"/>
         <source>preparing</source>
         <translation>preparando</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="976"/>
+        <source>converting to COPC</source>
+        <translation>convirtiendo a COPC</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="980"/>
+        <source>converting to COPC ({}%)</source>
+        <translation>convirtiendo a COPC ({}%)</translation>
     </message>
     <message>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="1221"/>
@@ -4385,6 +4474,31 @@ NextGIS Web: {ngw_version}</translation>
 </context>
 <context>
     <name>QgisResourceBatchImporter</name>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="141"/>
+        <source>Authentication warning</source>
+        <translation>Advertencia de autenticación</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="145"/>
+        <source>This QGIS version cannot securely authenticate remote point-cloud layers. To add them, NextGIS Connect must store the connection credentials in the layer source. The credentials may be saved in the QGIS project or exposed in QGIS logs.</source>
+        <translation>Esta versión de QGIS no puede autenticar de forma segura capas remotas de nubes de puntos. Para añadirlas, NextGIS Connect debe guardar las credenciales de conexión en el origen de la capa. Las credenciales pueden guardarse en el proyecto QGIS o exponerse en los registros de QGIS.</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="152"/>
+        <source>Do you want to continue?</source>
+        <translation>¿Desea continuar?</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="1323"/>
+        <source>Layer &quot;{}&quot; was not added to the map</source>
+        <translation>La capa &quot;{}&quot; no se añadió al mapa</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="1326"/>
+        <source>Adding the point-cloud layer requires storing credentials in its source URL.</source>
+        <translation>Para añadir la capa de nube de puntos es necesario guardar las credenciales en su URL de origen.</translation>
+    </message>
     <message>
         <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="306"/>
         <source>Resources can&apos;t be added to the map</source>

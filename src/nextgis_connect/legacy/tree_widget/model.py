@@ -73,6 +73,7 @@ from nextgis_connect.legacy.ngw.qgis.ngw_resource_model_4qgis import (
     NGWUpdateRasterLayer,
     NGWUpdateVectorLayer,
     QGISProjectUploader,
+    QGISResourceJob,
     QGISResourcesUploader,
     QGISStyleAdder,
     QGISStyleUpdater,
@@ -262,13 +263,12 @@ class NGWResourcesModelJob(QObject):
     def cancel(self) -> None:
         self.__worker.cancel()
 
-    def cancel_and_wait(self) -> None:
-        self.cancel()
-        if self.__thread is None:
-            return
+    def wait_after_cancel(self) -> None:
+        if self.__thread is not None and isinstance(
+            self.__worker, QGISResourceJob
+        ):
+            self.__worker.wait_for_copc_conversion()
 
-        self.__thread.quit()
-        self.__thread.wait()
         self.__finish(emit_finished=False)
 
     def finishProcess(self):
@@ -682,6 +682,7 @@ class QNGWResourceTreeModelBase(QAbstractItemModel):
         self._cut_resource_key: Optional[Tuple[str, int]] = None
 
         self.jobs = []
+        self.__shutting_down_jobs = False
         self.root_item = QModelItem()
         self.ngw_version = None
         self.support_status = None
@@ -705,6 +706,9 @@ class QNGWResourceTreeModelBase(QAbstractItemModel):
         )
 
     def resetModel(self, ngw_connection: Optional[QgsNgwConnection]):
+        if self.__shutting_down_jobs:
+            return
+
         self.__loading_icon.stop()
         self.beginResetModel()
 
@@ -964,6 +968,9 @@ class QNGWResourceTreeModelBase(QAbstractItemModel):
         worker: NGWResourceModelJob,
         lock_indexes: Union[List[QModelIndex], QModelIndex, None] = None,
     ):
+        if self.__shutting_down_jobs:
+            return None
+
         job = NGWResourcesModelJob(self, worker)
         job.started.connect(self.__jobStartedProcess)
         job.statusChanged.connect(self.__jobStatusChangedProcess)
@@ -1005,15 +1012,21 @@ class QNGWResourceTreeModelBase(QAbstractItemModel):
         return False
 
     def shutdown_jobs(self) -> None:
+        if self.__shutting_down_jobs:
+            return
+        self.__shutting_down_jobs = True
+
         if self._version_check_feedback is not None:
             self._version_check_feedback.cancel()
             self._version_check_feedback = None
 
-        for job in list(self.jobs):
-            job.cancel_and_wait()
+        jobs = list(self.jobs)
+        for job in jobs:
+            job.cancel()
+        for job in jobs:
+            job.wait_after_cancel()
             self._unlockIndexesByJob(job)
-            if job in self.jobs:
-                self.jobs.remove(job)
+            self.jobs.remove(job)
             job.deleteLater()
 
         self.__sync_loading_indicator_animation()
@@ -1027,6 +1040,9 @@ class QNGWResourceTreeModelBase(QAbstractItemModel):
         self.jobStatusChanged.emit(job.getJobId(), new_status)
 
     def __jobFinishedProcess(self):
+        if self.__shutting_down_jobs:
+            return
+
         job = cast(NGWResourcesModelJob, self.sender())
 
         self.processJobResult(job)
@@ -1037,6 +1053,9 @@ class QNGWResourceTreeModelBase(QAbstractItemModel):
         job.deleteLater()
 
     def __jobErrorOccurredProcess(self, job: NGWResourcesModelJob, error):
+        if self.__shutting_down_jobs:
+            return
+
         self.__add_fetch_retry_action(job, error)
         self.errorOccurred.emit(job.getJobId(), job.getJobUuid(), error)
 

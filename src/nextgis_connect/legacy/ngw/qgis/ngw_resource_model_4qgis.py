@@ -34,6 +34,9 @@ from nextgis_connect.legacy.ngw.core.ngw_base_map import (
 )
 from nextgis_connect.legacy.ngw.core.ngw_feature import NGWFeature
 from nextgis_connect.legacy.ngw.core.ngw_group_resource import NGWGroupResource
+from nextgis_connect.legacy.ngw.core.ngw_point_cloud_layer import (
+    NGWPointCloudLayer,
+)
 from nextgis_connect.legacy.ngw.core.ngw_qgis_style import (
     NGWQGISStyle,
     NGWQGISVectorStyle,
@@ -51,6 +54,7 @@ from nextgis_connect.legacy.ngw.core.ngw_vector_layer import NGWVectorLayer
 from nextgis_connect.legacy.ngw.core.ngw_webmap import (
     NGWWebMap,
     NGWWebMapGroup,
+    NGWWebMapItem,
     NGWWebMapLayer,
     NGWWebMapRoot,
     WebMapBaseMap,
@@ -58,6 +62,11 @@ from nextgis_connect.legacy.ngw.core.ngw_webmap import (
 from nextgis_connect.legacy.ngw.core.ngw_wms_connection import NGWWmsConnection
 from nextgis_connect.legacy.ngw.core.ngw_wms_layer import NGWWmsLayer
 from nextgis_connect.legacy.ngw.core.ngw_wms_service import NGWWmsService
+from nextgis_connect.legacy.ngw.qgis.point_cloud_upload_preparer import (
+    CopcConversion,
+    PointCloudUploadPreparer,
+    PreparedPointCloudFile,
+)
 from nextgis_connect.legacy.ngw.qgis.qgis_ngw_connection import (
     NgwServerFeature,
     QgsNgwConnection,
@@ -108,6 +117,7 @@ from qgis.core import (
     QgsLayerTreeNode,
     QgsMapLayer,
     QgsPluginLayer,
+    QgsPointCloudLayer,
     QgsProject,
     QgsProviderRegistry,
     QgsRasterBlockFeedback,
@@ -239,11 +249,18 @@ class QGISResourceJob(NGWResourceModelJob):
     _lookup_tables_id: Dict[ValueRelation, int]
     _groups: Dict[QgsLayerTreeGroup, NGWGroupResource]
 
-    def __init__(self, ngw_version=None):
+    def __init__(self, ngw_version: Optional[str] = None) -> None:
+        """Initialize the resource job and its per-job upload state.
+
+        :param ngw_version: NGW version string, if already available.
+        :return: None.
+        """
         super().__init__()
 
         self.ngw_version = ngw_version
         self._feedback = QgsRasterBlockFeedback()
+        self._copc_conversion = CopcConversion()
+        self._point_cloud_supported_connections: Set[str] = set()
 
         self._value_relations = set()
         self._lookup_tables_id = {}
@@ -251,6 +268,10 @@ class QGISResourceJob(NGWResourceModelJob):
 
     def _layer_status(self, layer_name, status):
         self.statusChanged.emit(f""""{layer_name}" - {status}""")
+
+    def wait_for_copc_conversion(self) -> None:
+        """Drain an active COPC conversion before stopping the worker thread."""
+        self._copc_conversion.wait_for_finished()
 
     def _raise_if_canceled(self) -> None:
         if self._feedback is None or not self._feedback.isCanceled():
@@ -351,6 +372,41 @@ class QGISResourceJob(NGWResourceModelJob):
             f"requires NextGIS Web {required_version} or newer"
         )
 
+    def _ensure_point_cloud_supported(
+        self, connection: QgsNgwConnection
+    ) -> None:
+        """Require point-cloud support on the destination server.
+
+        Reuse a successful check for the same connection within this job.
+
+        :param connection: Connection to the destination NGW server.
+        :return: None. The method returns normally only if support is confirmed.
+        :raises NgConnectError: If support is unavailable, the check fails,
+            or the job is canceled.
+        """
+        self._raise_if_canceled()
+        connection_id = connection.connection_id
+        if connection_id in self._point_cloud_supported_connections:
+            return
+
+        supported = connection.has_support_for_feature(
+            NgwServerFeature.POINT_CLOUD_LAYER, feedback=self._feedback
+        )
+        self._raise_if_canceled()
+        if not supported:
+            # fmt: off
+            message = QCoreApplication.translate(
+                "QGISResourceJob",
+                "The destination Web GIS server does not support point cloud uploads."
+            )
+            # fmt: on
+            raise NgConnectError(
+                "NGW resource type point_cloud_layer is not registered",
+                user_message=message,
+            )
+
+        self._point_cloud_supported_connections.add(connection_id)
+
     def importQGISMapLayer(self, qgs_map_layer, ngw_parent_resource):
         self._raise_if_canceled()
         if (
@@ -387,6 +443,14 @@ class QGISResourceJob(NGWResourceModelJob):
 
             return [
                 self.importQgsRasterLayer(qgs_map_layer, ngw_parent_resource)
+            ]
+
+        if layer_type == LayerType.PointCloud:
+            return [
+                self.importQgsPointCloudLayer(
+                    cast(QgsPointCloudLayer, qgs_map_layer),
+                    ngw_parent_resource,
+                )
             ]
 
         elif layer_type == LayerType.Plugin:
@@ -640,6 +704,87 @@ class QGISResourceJob(NGWResourceModelJob):
 
         return ngw_raster_layer
 
+    def importQgsPointCloudLayer(
+        self,
+        qgs_point_cloud_layer: QgsPointCloudLayer,
+        ngw_parent_resource: NGWGroupResource,
+    ) -> NGWPointCloudLayer:
+        """Create an NGW resource from a QGIS point-cloud layer.
+
+        Check the destination server before preparing the COPC file.
+
+        :param qgs_point_cloud_layer: Layer to prepare and upload. Its assigned
+            CRS is used only if the prepared COPC has no CRS.
+        :param ngw_parent_resource: Destination NGW resource group.
+        :return: Newly created NGW point-cloud layer.
+        :raises DataPreparationError: If the source cannot be prepared or no
+            unique NGW SRS can be resolved.
+        :raises NgConnectError: If the server does not support point clouds,
+            the upload fails, or the job is canceled.
+        """
+        self._ensure_point_cloud_supported(
+            ngw_parent_resource.res_factory.connection
+        )
+        new_layer_name = self.unique_resource_name(
+            qgs_point_cloud_layer.name(), ngw_parent_resource
+        )
+        logger.debug(
+            '↑ Uploading point-cloud layer "%s" (with the name "%s")',
+            qgs_point_cloud_layer.name(),
+            new_layer_name,
+        )
+
+        def upload_file_callback(
+            total_size: int,
+            readed_size: int,
+            value: Optional[int] = None,
+        ) -> None:
+            percent = (
+                int(readed_size * 100 / total_size) if value is None else value
+            )
+            self._layer_status(
+                qgs_point_cloud_layer.name(),
+                QgsApplication.translate(
+                    "QGISResourceJob", "uploading ({}%)"
+                ).format(percent),
+            )
+
+        def create_layer_callback() -> None:
+            self._layer_status(
+                qgs_point_cloud_layer.name(),
+                QgsApplication.translate("QGISResourceJob", "creating"),
+            )
+
+        prepared_file = self.prepareImportPointCloudFile(qgs_point_cloud_layer)
+        try:
+            self._raise_if_canceled()
+            ngw_point_cloud_layer = ResourceCreator.create_point_cloud_layer(
+                ngw_parent_resource,
+                str(prepared_file.upload_path),
+                new_layer_name,
+                qgs_point_cloud_layer.crs(),
+                upload_file_callback,
+                create_layer_callback,
+                metadata=ResourceCreator.resource_creation_metadata(
+                    qgs_point_cloud_layer
+                ),
+                feedback=self._feedback,
+            )
+            self._raise_if_canceled()
+        finally:
+            prepared_file.cleanup()
+
+        self._layer_status(
+            qgs_point_cloud_layer.name(),
+            QgsApplication.translate("QGISResourceJob", "finishing"),
+        )
+        logger.debug(
+            "↑ Point-cloud layer %s was uploaded with id %s",
+            qgs_point_cloud_layer.name(),
+            ngw_point_cloud_layer.resource_id,
+        )
+        return ngw_point_cloud_layer
+
     def importQgsVectorLayer(
         self,
         qgs_vector_layer: QgsVectorLayer,
@@ -849,6 +994,47 @@ class QGISResourceJob(NGWResourceModelJob):
         )
 
         return prepared_file.is_temporary, str(prepared_file.upload_path)
+
+    def prepareImportPointCloudFile(
+        self,
+        qgs_point_cloud_layer: QgsPointCloudLayer,
+    ) -> PreparedPointCloudFile:
+        """Prepare a QGIS point-cloud layer for NGW upload.
+
+        :param qgs_point_cloud_layer: Layer to convert or download as COPC.
+        :return: Prepared COPC payload and cleanup ownership.
+        """
+        layer_name = qgs_point_cloud_layer.name()
+        self._layer_status(
+            layer_name,
+            QgsApplication.translate("QGISResourceJob", "preparing"),
+        )
+
+        def on_download_progress(percent: int) -> None:
+            self._layer_status(
+                layer_name,
+                QgsApplication.translate(
+                    "QGISResourceJob", "downloading ({}%)"
+                ).format(percent),
+            )
+
+        def on_conversion_progress(percent: Optional[int]) -> None:
+            if percent is None:
+                status = QgsApplication.translate(
+                    "QGISResourceJob", "converting to COPC"
+                )
+            else:
+                status = QgsApplication.translate(
+                    "QGISResourceJob", "converting to COPC ({}%)"
+                ).format(percent)
+            self._layer_status(layer_name, status)
+
+        return PointCloudUploadPreparer(
+            feedback=self._feedback,
+            download_progress_callback=on_download_progress,
+            conversion=self._copc_conversion,
+            conversion_progress_callback=on_conversion_progress,
+        ).prepare(qgs_point_cloud_layer)
 
     def checkGeometry(self, qgs_vector_layer):
         has_simple_geometries = False
@@ -1495,7 +1681,22 @@ class QGISResourcesUploader(QGISResourceJob):
         self._raise_if_canceled()
 
     def _check_quote(self, add_map: bool = False) -> None:
+        """Check point-cloud support and resource quotas before uploading.
+
+        Skip the quota check if its endpoint returns HTTP 404.
+
+        :param add_map: Whether to include a web map in the quota calculation.
+        :return: None. The method returns normally if upload can proceed.
+        :raises NgConnectError: If a check fails or the job is canceled.
+        """
+
         def resource_type_for_layer(node: QgsLayerTreeNode) -> Optional[str]:
+            """Determine which NGW resource type a layer would create.
+
+            :param node: Layer node in the QGIS layer tree.
+            :return: NGW resource type identifier, or None if the layer
+                cannot be uploaded.
+            """
             layer = cast(QgsLayerTreeLayer, node).layer()
             if (
                 layer is None
@@ -1521,6 +1722,8 @@ class QGISResourcesUploader(QGISResourceJob):
                         else "wmsclient_layer"
                     )
                 return "raster_layer"
+            if isinstance(layer, QgsPointCloudLayer):
+                return NGWPointCloudLayer.type_id
             if isinstance(layer, QgsPluginLayer):
                 return "basemap_layer"
             return None
@@ -1550,8 +1753,12 @@ class QGISResourcesUploader(QGISResourceJob):
             counter["webmap"] = 1
         del counter[None]
 
+        connection = self.parent_group_resource.res_factory.connection
+        if NGWPointCloudLayer.type_id in counter:
+            self._ensure_point_cloud_supported(connection)
+
         try:
-            self.parent_group_resource.res_factory.connection.post(
+            connection.post(
                 "/api/component/resource/check_quota",
                 counter,
                 feedback=self._feedback,
@@ -1765,11 +1972,24 @@ class QGISResourcesUploader(QGISResourceJob):
 
     def add_layer(
         self,
-        ngw_resource_group,
+        ngw_resource_group: NGWGroupResource,
         layer_tree_item: QgsLayerTreeLayer,
-        ngw_webmap_item,
-        ngw_webmap_basemaps,
-    ):
+        ngw_webmap_item: NGWWebMapItem,
+        ngw_webmap_basemaps: List[WebMapBaseMap],
+    ) -> None:
+        """Upload a layer and record the resources that were created.
+
+        In a batch, upload failures are reported through the warning signal
+        so the remaining layers can be processed.
+
+        :param ngw_resource_group: Destination group on the NGW server.
+        :param layer_tree_item: Source layer node in the QGIS layer tree.
+        :param ngw_webmap_item: Parent for any web map entries created.
+        :param ngw_webmap_basemaps: List to which any created basemap is added.
+        :return: None. Created resources are recorded in the job result.
+        :raises Exception: If an upload fails for a single selected layer or
+            the operation is canceled.
+        """
         self._raise_if_canceled()
         try:
             ngw_resources = self.importQGISMapLayer(
@@ -1789,12 +2009,18 @@ class QGISResourcesUploader(QGISResourceJob):
             )
 
             if has_several_elements or group_selected:
-                self.warningOccurred.emit(
-                    JobError(
-                        f'Uploading layer "{layer_tree_item.layer().name()}" failed. Skipped.',
-                        e,
+                layer = layer_tree_item.layer()
+                if isinstance(layer, QgsPointCloudLayer) and isinstance(
+                    e, NgConnectError
+                ):
+                    self.warningOccurred.emit(e)
+                else:
+                    self.warningOccurred.emit(
+                        JobError(
+                            f'Uploading layer "{layer.name()}" failed. Skipped.',
+                            e,
+                        )
                     )
-                )
                 return
             else:
                 raise e
@@ -1883,6 +2109,14 @@ class QGISResourcesUploader(QGISResourceJob):
                         layer_tree_item.isVisible(),
                         opacity=opacity,
                     )
+                )
+
+            elif ngw_resource.type_id == NGWPointCloudLayer.type_id:
+                qgs_map_layer = layer_tree_item.layer()
+                assert qgs_map_layer is not None
+                self.putUploadedLayerResourceToResult(
+                    qgs_map_layer,
+                    cast(NGWPointCloudLayer, ngw_resource),
                 )
 
     def update_layer(self, qgsLayerTreeItem, ngwVectorLayer):

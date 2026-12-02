@@ -38,6 +38,7 @@ from qgis.core import (
     QgsMapLayer,
     QgsMapLayerStyle,
     QgsNetworkAccessManager,
+    QgsPointCloudLayer,
     QgsProject,
     QgsRasterLayer,
     QgsSettings,
@@ -145,6 +146,7 @@ from nextgis_connect.legacy.ngw.core import (
     NGWGroupResource,
     NGWMapServerStyle,
     NGWOgcfService,
+    NGWPointCloudLayer,
     NGWPostgisLayer,
     NGWQGISRasterStyle,
     NGWQGISStyle,
@@ -2369,6 +2371,10 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
                 (NGWRasterLayer,),
             ),
             ResourceTypeBinding(
+                ResourceKind.POINT_CLOUD_LAYER,
+                (NGWPointCloudLayer,),
+            ),
+            ResourceTypeBinding(
                 ResourceKind.POSTGIS_LAYER,
                 (NGWPostgisLayer,),
             ),
@@ -3957,15 +3963,27 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         if len(uploaded_layers) == 0:
             return
 
-        if not self.__confirm_uploaded_layers_replacement(uploaded_layers):
+        layers_requiring_consent = {
+            index
+            for index, uploaded_layer in enumerate(uploaded_layers)
+            if isinstance(uploaded_layer.ngw_resource, NGWPointCloudLayer)
+            and uploaded_layer.ngw_resource.needs_credentials_in_url
+        }
+        if not self.__confirm_uploaded_layers_replacement(
+            uploaded_layers,
+            warn_about_url_credentials=bool(layers_requiring_consent),
+        ):
             return
 
         replaced_layers = []
         skipped_layers = []
-        for uploaded_layer in uploaded_layers:
+        for index, uploaded_layer in enumerate(uploaded_layers):
             qgs_layer = uploaded_layer.qgs_map_layer
             try:
-                self.__replace_uploaded_layer_source(uploaded_layer)
+                self.__replace_uploaded_layer_source(
+                    uploaded_layer,
+                    allow_credentials_in_url=index in layers_requiring_consent,
+                )
             except Exception as error:
                 logger.exception(
                     'Could not replace source for layer "%s"',
@@ -4010,9 +4028,14 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             is_raster_layer = isinstance(
                 qgs_layer, QgsRasterLayer
             ) and isinstance(ngw_resource, NGWRasterLayer)
+            is_point_cloud_layer = isinstance(
+                qgs_layer, QgsPointCloudLayer
+            ) and isinstance(ngw_resource, NGWPointCloudLayer)
 
             if not is_project_layer or (
-                not is_vector_layer and not is_raster_layer
+                not is_vector_layer
+                and not is_raster_layer
+                and not is_point_cloud_layer
             ):
                 continue
 
@@ -4021,7 +4044,10 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         return replaceable_layers
 
     def __confirm_uploaded_layers_replacement(
-        self, uploaded_layers: List[UploadedLayerResource]
+        self,
+        uploaded_layers: List[UploadedLayerResource],
+        *,
+        warn_about_url_credentials: bool,
     ) -> bool:
         layer_names = [
             uploaded_layer.qgs_map_layer.name()
@@ -4040,6 +4066,14 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         if len(layer_names) > 0:
             message += "\n\n" + "\n".join(layer_names)
 
+        if warn_about_url_credentials:
+            message += "\n\n" + self.tr(
+                "This QGIS version cannot securely authenticate remote point-cloud "
+                "layers. Replacing the source requires storing the connection "
+                "credentials in the layer source. The credentials may be saved in "
+                "the QGIS project or exposed in QGIS logs."
+            )
+
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(self.tr("Replace local layers"))
@@ -4053,7 +4087,10 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         return box.exec() == QMessageBox.StandardButton.Yes
 
     def __replace_uploaded_layer_source(
-        self, uploaded_layer: UploadedLayerResource
+        self,
+        uploaded_layer: UploadedLayerResource,
+        *,
+        allow_credentials_in_url: bool,
     ) -> None:
         qgs_layer = uploaded_layer.qgs_map_layer
         ngw_resource = uploaded_layer.ngw_resource
@@ -4071,6 +4108,16 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         ):
             self.__replace_uploaded_raster_layer_source(
                 qgs_layer, ngw_resource
+            )
+            return
+
+        if isinstance(qgs_layer, QgsPointCloudLayer) and isinstance(
+            ngw_resource, NGWPointCloudLayer
+        ):
+            self.__replace_uploaded_point_cloud_layer_source(
+                qgs_layer,
+                ngw_resource,
+                allow_credentials_in_url=allow_credentials_in_url,
             )
             return
 
@@ -4176,6 +4223,44 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         self.__set_layer_source(qgs_layer, source, name, provider)
         self.__set_ngw_layer_properties(qgs_layer, ngw_layer)
 
+    def __replace_uploaded_point_cloud_layer_source(
+        self,
+        qgs_layer: QgsPointCloudLayer,
+        ngw_layer: NGWPointCloudLayer,
+        *,
+        allow_credentials_in_url: bool,
+    ) -> None:
+        """Replace a local point-cloud source with its NGW COPC endpoint.
+
+        Restore the original source and CRS if the replacement cannot be opened
+        or the required fallback CRS cannot be assigned.
+
+        :param qgs_layer: Project layer whose source will be replaced.
+        :param ngw_layer: Newly uploaded NGW point-cloud resource.
+        :param allow_credentials_in_url: Whether the user consented to URL credentials.
+        :return: None. The existing project layer is updated in place.
+        :raises NgConnectError: If the remote source or its required fallback
+            CRS cannot be used.
+        """
+        source, name, provider = ngw_layer.layer_params(
+            allow_credentials_in_url=allow_credentials_in_url
+        )
+        old_source, old_name, old_provider = self.__layer_source_info(
+            qgs_layer
+        )
+        old_crs = qgs_layer.crs()
+        self.__set_layer_source(qgs_layer, source, name, provider)
+        try:
+            ngw_layer.apply_fallback_crs(qgs_layer)
+        except Exception:
+            self.__set_layer_source(
+                qgs_layer, old_source, old_name, old_provider
+            )
+            qgs_layer.setCrs(old_crs)
+            raise
+
+        self.__set_ngw_layer_properties(qgs_layer, ngw_layer)
+
     def __detached_container_path(self, ngw_layer: NGWVectorLayer) -> Path:
         connection = self.__ngw_connection(ngw_layer)
         return DetachedStorageServiceFactory.create().container_path(
@@ -4206,15 +4291,33 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             "ngw_resource_id", ngw_resource.resource_id
         )
 
-    def __layer_source_info(self, qgs_layer: QgsMapLayer):
+    def __layer_source_info(
+        self, qgs_layer: QgsMapLayer
+    ) -> Tuple[str, str, str]:
+        """Capture the arguments needed to reopen the layer's current source.
+
+        :param qgs_layer: QGIS layer whose current source is read.
+        :return: Source URI, layer name, and provider key, in that order.
+        """
         return (qgs_layer.source(), qgs_layer.name(), qgs_layer.providerType())
 
     def __set_layer_source(
         self, qgs_layer: QgsMapLayer, source: str, name: str, provider: str
     ) -> None:
+        """Open a new source in place, reverting if the layer becomes invalid.
+
+        :param qgs_layer: Existing QGIS layer to update.
+        :param source: New source URI.
+        :param name: Display name after a successful replacement.
+        :param provider: QGIS provider key for the new source.
+        :return: None.
+        :raises NgConnectError: If the layer is invalid after opening the new
+            source. The previous URI, name, provider, and CRS are restored.
+        """
         old_source, old_name, old_provider = self.__layer_source_info(
             qgs_layer
         )
+        old_crs = qgs_layer.crs()
         qgs_layer.setDataSource(source, name, provider)
         qgs_layer.setName(name)
         if qgs_layer.isValid():
@@ -4222,6 +4325,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
 
         qgs_layer.setDataSource(old_source, old_name, old_provider)
         qgs_layer.setName(old_name)
+        qgs_layer.setCrs(old_crs)
         raise NgConnectError(
             "QGIS layer is invalid after source replacement",
             user_message=self.tr("Layer source was not replaced"),

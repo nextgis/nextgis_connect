@@ -41,6 +41,7 @@ class QgisResourceImportInteraction:
         self._translate = translate or self._default_translate
         self._skip_future_adding_errors = False
         self._skip_wfs_with_z: Optional[bool] = None
+        self._allow_point_cloud_credentials_in_url: Optional[bool] = None
 
     @property
     def applies_to_future_errors(self) -> bool:
@@ -130,6 +131,34 @@ class QgisResourceImportInteraction:
         result = message_box.exec()
         self._skip_wfs_with_z = result == QMessageBox.StandardButton.Cancel
         return self._skip_wfs_with_z
+
+    def confirm_point_cloud_credentials_in_url(self) -> bool:
+        """Ask once whether Basic credentials may be saved in layer sources."""
+        if self._allow_point_cloud_credentials_in_url is not None:
+            return self._allow_point_cloud_credentials_in_url
+
+        message_box = QMessageBox()
+        message_box.setWindowTitle(self._translate("Authentication warning"))
+        message_box.setIcon(QMessageBox.Icon.Warning)
+        message_box.setText(
+            self._translate(
+                "This QGIS version cannot securely authenticate remote point-cloud "
+                "layers. To add them, NextGIS Connect must store the connection "
+                "credentials in the layer source. The credentials may be saved in "
+                "the QGIS project or exposed in QGIS logs."
+            )
+        )
+        message_box.setInformativeText(
+            self._translate("Do you want to continue?")
+        )
+        message_box.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        message_box.setDefaultButton(QMessageBox.StandardButton.No)
+        self._allow_point_cloud_credentials_in_url = (
+            message_box.exec() == QMessageBox.StandardButton.Yes
+        )
+        return self._allow_point_cloud_credentials_in_url
 
     def should_skip_after_error(
         self,

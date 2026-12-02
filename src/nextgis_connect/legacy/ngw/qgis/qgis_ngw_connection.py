@@ -35,6 +35,12 @@ from typing import (
 )
 
 from nextgis_connect.legacy.ngw.core.ngw_error import NGWError
+from nextgis_connect.legacy.ngw.core.ngw_point_cloud_layer import (
+    NGWPointCloudLayer,
+)
+from nextgis_connect.legacy.ngw.core.ngw_resource import (
+    API_RESOURCE_BLUEPRINT_URL,
+)
 from nextgis_connect.legacy.ngw_connection.application.connections_manager import (
     NgwConnectionsManager,
 )
@@ -131,6 +137,7 @@ class NgwServerFeature(Enum):
         "nextgisweb",
         parse_version("5.6.0.dev11"),
     )
+    POINT_CLOUD_LAYER = (NGWPointCloudLayer.type_id, None, None)
 
     @property
     def component(self):
@@ -211,8 +218,43 @@ class QgsNgwConnection(QObject):
         self.__ngw_components = None
         self.clear_cached_ngw_components(self.connection_id)
 
-    def has_support_for_feature(self, feature: NgwServerFeature) -> bool:
-        ngw_components = self.get_ngw_components()
+    def has_support_for_feature(
+        self,
+        feature: NgwServerFeature,
+        *,
+        feedback: Optional[QgsFeedback] = None,
+    ) -> bool:
+        """Check whether the connected NGW server supports a feature.
+
+        Point-cloud support is determined by the resource blueprint. Other
+        features are checked against the installed package version.
+
+        :param feature: Server feature to check.
+        :param feedback: Optional QGIS feedback used to cancel the request.
+        :return: Whether the server supports the feature.
+        :raises NgwConnectionError: If the package version response is invalid.
+        :raises NgwError: If NGW returns an error or the blueprint is malformed.
+        :raises NgConnectError: If the request is canceled.
+        """
+        if feature is NgwServerFeature.POINT_CLOUD_LAYER:
+            # The point_cloud component can be disabled regardless of version.
+            blueprint = self.get(API_RESOURCE_BLUEPRINT_URL, feedback=feedback)
+            resources = (
+                blueprint.get("resources")
+                if isinstance(blueprint, dict)
+                else None
+            )
+            if not isinstance(resources, dict) or any(
+                not isinstance(resource, dict)
+                for resource in resources.values()
+            ):
+                raise NgwError(
+                    "Unexpected resource blueprint in point-cloud support check",
+                    code=ErrorCode.IncorrectAnswer,
+                )
+            return NGWPointCloudLayer.type_id in resources
+
+        ngw_components = self.get_ngw_components(feedback=feedback)
         component_version = ngw_components.get(feature.component)
         if not component_version:
             raise NgwConnectionError(

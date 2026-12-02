@@ -23,6 +23,7 @@ from qgis.core import (
     QgsLayerTreeLayer,
     QgsLayerTreeRegistryBridge,
     QgsMapLayer,
+    QgsPointCloudLayer,
     QgsProject,
     QgsVectorLayer,
 )
@@ -60,6 +61,7 @@ from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batc
     BatchLayerId,
     QgisBatchLayerFactory,
     QgisLayerCreationParameters,
+    redact_url_credentials,
 )
 from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batch_layer_metadata import (
     QgisVectorLayerMetadataApplicator,
@@ -82,6 +84,7 @@ from nextgis_connect.legacy.detached_editing.utils import (
 from nextgis_connect.legacy.ngw.core import (
     NGWGroupResource,
     NGWOgcfService,
+    NGWPointCloudLayer,
     NGWPostgisLayer,
     NGWRasterLayer,
     NGWRasterMosaic,
@@ -295,7 +298,7 @@ class QgisResourceBatchImporter(QObject):
             self.__last_status = ResourceBatchImportStatus.CANCELLED
             return
 
-        except NgwError as error:
+        except NgConnectError as error:
             self.__last_status = ResourceBatchImportStatus.FAILED
             NgConnectInterface.instance().notifier.display_exception(error)
             return
@@ -1079,6 +1082,8 @@ class QgisResourceBatchImporter(QObject):
             return self.__collect_params_for_service_layer(resource)
         if isinstance(resource, NGWRasterLayer):
             return self.__collect_params_for_cog_raster_layer(resource)
+        if isinstance(resource, NGWPointCloudLayer):
+            return self.__collect_params_for_point_cloud_layer(resource)
         if isinstance(resource, TMS_LAYER_RESOURCE_TYPES):
             return resource.layer_params
 
@@ -1305,6 +1310,34 @@ class QgisResourceBatchImporter(QObject):
 
         return raster_layer.layer_params
 
+    def __collect_params_for_point_cloud_layer(
+        self, point_cloud_layer: NGWPointCloudLayer
+    ) -> LayerParams:
+        if not point_cloud_layer.needs_credentials_in_url:
+            return point_cloud_layer.layer_params()
+
+        if self.__interaction.confirm_point_cloud_credentials_in_url():
+            return point_cloud_layer.layer_params(
+                allow_credentials_in_url=True
+            )
+
+        if not self.__is_mass_adding:
+            raise ResourceImportCancelledError
+
+        self.__skipped_resources.add(point_cloud_layer.resource_id)
+        user_message = self.tr('Layer "{}" was not added to the map').format(
+            point_cloud_layer.display_name
+        )
+        detail = self.tr(
+            "Adding the point-cloud layer requires storing credentials in its "
+            "source URL."
+        )
+        self.__warnings.append(
+            NgConnectWarning(user_message=user_message, detail=detail)
+        )
+        logger.warning(user_message)
+        return ("", "", "")
+
     def __create_layers(self) -> None:
         if len(self.__layers_params) == 0:
             return
@@ -1338,34 +1371,57 @@ class QgisResourceBatchImporter(QObject):
         )
 
     def __remove_invalid_layers_after_user_choice(self) -> None:
-        for insertion_id, layer in list(self.__layers.items()):
-            if layer.isValid():
-                continue
+        """Validate created layers and discard those the user chooses to skip.
 
-            error_summary = layer.error().summary()
-            layer_name = layer.name()
-            context = self.__adding_error_contexts.get(
-                insertion_id,
-                ResourceAddingErrorContext(
-                    display_name=layer_name,
-                    insertion_id=insertion_id,
-                ),
-            )
-            error = NgConnectError(
-                log_message=(
-                    f'Layer "{layer_name}" is not valid: {error_summary}'
-                ),
+        :return: None. Skipped layers are removed from the pending batch.
+        :raises NgConnectError: If validation fails and the layer is not skipped.
+        """
+        for insertion_id, layer in list(self.__layers.items()):
+            try:
+                self.__validate_created_layer(insertion_id, layer)
+            except NgConnectError as error:
+                context = self.__adding_error_contexts.get(
+                    insertion_id,
+                    ResourceAddingErrorContext(
+                        display_name=layer.name(),
+                        insertion_id=insertion_id,
+                    ),
+                )
+                if not self.__skip_after_adding_error(error, context):
+                    raise
+
+                self.__layers.pop(insertion_id)
+                layer.deleteLater()
+
+    def __validate_created_layer(
+        self, insertion_id: InsertionId, layer: QgsMapLayer
+    ) -> None:
+        """Check the layer and supply the NGW CRS for a COPC without a valid CRS.
+
+        :param insertion_id: Pending layer key. For a selected cloud resource,
+            this is the tree model index that identifies the NGW resource.
+        :param layer: Newly created QGIS layer, before insertion into the project.
+        :return: None. A fallback CRS is assigned to the layer in place.
+        :raises NgConnectError: If the layer is invalid or its required fallback
+            CRS cannot be resolved.
+        """
+        if not layer.isValid():
+            error_summary = redact_url_credentials(layer.error().summary())
+            raise NgConnectError(
+                log_message=f'Layer "{layer.name()}" is not valid: {error_summary}',
                 user_message=self.tr(
                     'Layer "{}" can\'t be added to the map'
-                ).format(layer_name),
+                ).format(layer.name()),
                 detail=error_summary,
                 code=ErrorCode.AddingError,
             )
-            if not self.__skip_after_adding_error(error, context):
-                raise error
 
-            self.__layers.pop(insertion_id, None)
-            layer.deleteLater()
+        if isinstance(layer, QgsPointCloudLayer) and isinstance(
+            insertion_id, QModelIndex
+        ):
+            resource = insertion_id.data(QNGWResourceItem.NGWResourceRole)
+            if isinstance(resource, NGWPointCloudLayer):
+                resource.apply_fallback_crs(layer)
 
     def __process_indexes_list(self) -> None:
         def has_parent_in_list(index: QModelIndex) -> bool:
