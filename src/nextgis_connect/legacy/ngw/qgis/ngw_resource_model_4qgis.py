@@ -63,6 +63,7 @@ from nextgis_connect.legacy.ngw.core.ngw_wms_connection import NGWWmsConnection
 from nextgis_connect.legacy.ngw.core.ngw_wms_layer import NGWWmsLayer
 from nextgis_connect.legacy.ngw.core.ngw_wms_service import NGWWmsService
 from nextgis_connect.legacy.ngw.qgis.point_cloud_upload_preparer import (
+    CopcConversion,
     PointCloudUploadPreparer,
     PreparedPointCloudFile,
 )
@@ -253,6 +254,7 @@ class QGISResourceJob(NGWResourceModelJob):
 
         self.ngw_version = ngw_version
         self._feedback = QgsRasterBlockFeedback()
+        self._copc_conversion = CopcConversion()
 
         self._value_relations = set()
         self._lookup_tables_id = {}
@@ -260,6 +262,10 @@ class QGISResourceJob(NGWResourceModelJob):
 
     def _layer_status(self, layer_name, status):
         self.statusChanged.emit(f""""{layer_name}" - {status}""")
+
+    def wait_for_copc_conversion(self) -> None:
+        """Drain an active COPC conversion before stopping the worker thread."""
+        self._copc_conversion.wait_for_finished()
 
     def _raise_if_canceled(self) -> None:
         if self._feedback is None or not self._feedback.isCanceled():
@@ -704,6 +710,7 @@ class QGISResourceJob(NGWResourceModelJob):
 
         prepared_file = self.prepareImportPointCloudFile(qgs_point_cloud_layer)
         try:
+            self._raise_if_canceled()
             ngw_point_cloud_layer = ResourceCreator.create_point_cloud_layer(
                 ngw_parent_resource,
                 str(prepared_file.upload_path),
@@ -950,22 +957,36 @@ class QGISResourceJob(NGWResourceModelJob):
         :param qgs_point_cloud_layer: Layer to convert or download as COPC.
         :return: Prepared COPC payload and cleanup ownership.
         """
+        layer_name = qgs_point_cloud_layer.name()
         self._layer_status(
-            qgs_point_cloud_layer.name(),
+            layer_name,
             QgsApplication.translate("QGISResourceJob", "preparing"),
         )
 
         def on_download_progress(percent: int) -> None:
             self._layer_status(
-                qgs_point_cloud_layer.name(),
+                layer_name,
                 QgsApplication.translate(
                     "QGISResourceJob", "downloading ({}%)"
                 ).format(percent),
             )
 
+        def on_conversion_progress(percent: Optional[int]) -> None:
+            if percent is None:
+                status = QgsApplication.translate(
+                    "QGISResourceJob", "converting to COPC"
+                )
+            else:
+                status = QgsApplication.translate(
+                    "QGISResourceJob", "converting to COPC ({}%)"
+                ).format(percent)
+            self._layer_status(layer_name, status)
+
         return PointCloudUploadPreparer(
             feedback=self._feedback,
             download_progress_callback=on_download_progress,
+            conversion=self._copc_conversion,
+            conversion_progress_callback=on_conversion_progress,
         ).prepare(qgs_point_cloud_layer)
 
     def checkGeometry(self, qgs_vector_layer):

@@ -16,9 +16,11 @@
 
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event, Lock
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from weakref import ref
 
 from nextgis_connect.legacy.ngw.core.ngw_resource import API_RESOURCE_URL
 from nextgis_connect.legacy.ngw_connection.application.connections_manager import (
@@ -43,6 +45,7 @@ from qgis.PyQt.QtCore import (
     QEventLoop,
     QObject,
     Qt,
+    QThread,
     QUrl,
     pyqtSignal,
     pyqtSlot,
@@ -54,93 +57,242 @@ NGW_RESOURCE_ID_PROPERTY = "ngw_resource_id"
 COPC_SUFFIX = ".copc.laz"
 
 
-class _CreateCopcRequest(QObject):
-    """Carry one COPC conversion request between the upload and GUI threads."""
+def _copc_error(
+    message: str, diagnostic: Optional[str]
+) -> DataPreparationError:
+    """Build a conversion error for the Connect notification.
 
-    completed = pyqtSignal()
-
-    def __init__(
-        self,
-        source_path: Path,
-        output_directory: Path,
-        feedback: Optional[QgsFeedback],
-    ) -> None:
-        """Initialize a request for a local point-cloud source.
-
-        :param source_path: Existing source file to convert.
-        :param output_directory: Directory for the generated COPC file.
-        :param feedback: Feedback controlling cancellation of the operation.
-        """
-        super().__init__()
-        self.source_path = source_path
-        self.output_directory = output_directory
-        self.feedback = feedback
-        self.successful = False
-        self.outputs: Dict[str, Any] = {}
-        self.error_message: Optional[str] = None
-
-    def finish(
-        self,
-        successful: bool,
-        outputs: Optional[Dict[str, Any]] = None,
-        error_message: Optional[str] = None,
-    ) -> None:
-        """Record a main-thread task result and wake the waiting worker.
-
-        :param successful: Whether QGIS Processing completed successfully.
-        :param outputs: Processing outputs when the task completed.
-        :param error_message: Failure description when the task could not start.
-        """
-        self.successful = successful
-        self.outputs = outputs or {}
-        self.error_message = error_message
-        self.completed.emit()
+    :param message: Failure description for the log and fallback details.
+    :param diagnostic: Plain-text Processing log, if available.
+    :return: Error with a user-facing summary and diagnostic details.
+    """
+    return DataPreparationError(
+        message,
+        user_message=QCoreApplication.translate(
+            "CopcConversion", "Could not convert the point cloud to COPC"
+        ),
+        detail=diagnostic or message,
+    )
 
 
-class _CreateCopcTaskRunner(QObject):
-    """Create and schedule Processing tasks in the QGIS GUI thread."""
+@dataclass
+class _CreateCopcRequest:
+    source_path: Path
+    output_directory: Path
+    feedback: Optional[QgsFeedback]
+    progress_callback: Optional[Callable[[Optional[int]], None]]
+    done: Event = field(default_factory=Event, init=False)
+    outputs: Optional[Dict[str, Any]] = None
+    start_error: Optional[str] = None
+    diagnostic: Optional[str] = None
+    canceled: bool = False
+
+
+class CopcConversion(QObject):
+    """Run one conversion at a time for an upload job."""
 
     requested = pyqtSignal(object)
+    finished = pyqtSignal()
 
     def __init__(self) -> None:
-        """Initialize the GUI-thread task scheduler."""
         super().__init__()
-        self._task_state: Optional[
-            Tuple[
-                QgsProcessingContext,
-                QgsProcessingFeedback,
-                QgsProcessingAlgRunnerTask,
-            ]
-        ] = None
+        self._lock = Lock()
+        self._request: Optional[_CreateCopcRequest] = None
+        self._task: Optional[QgsProcessingAlgRunnerTask] = None
+        application = QCoreApplication.instance()
+        if application is not None:
+            self.moveToThread(application.thread())
         self.requested.connect(
             self._start,
             Qt.ConnectionType.QueuedConnection,
         )
 
-    @pyqtSlot(object)
-    def _start(self, request: _CreateCopcRequest) -> None:
-        """Create a Processing task after a worker requests conversion.
+    def run(
+        self,
+        source_path: Path,
+        output_directory: Path,
+        feedback: Optional[QgsFeedback],
+        progress_callback: Optional[Callable[[Optional[int]], None]] = None,
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Request a COPC conversion and wait for it to finish.
 
-        :param request: Conversion request owned by the upload worker.
+        :param source_path: Local path to the input point cloud.
+        :param output_directory: Directory for the generated COPC file.
+        :param feedback: Feedback used to cancel the upload, if provided.
+        :param progress_callback: Called in the GUI thread with a percentage,
+            or with ``None`` when conversion starts without a known percentage.
+        :return: Processing outputs and the plain-text Processing log, if any.
+        :raises DataPreparationError: If the request cannot run or fails.
+        :raises NgConnectError: If the upload or conversion is canceled.
+        """
+        if QCoreApplication.instance() is None:
+            raise DataPreparationError("QGIS application is unavailable")
+
+        request = _CreateCopcRequest(
+            source_path, output_directory, feedback, progress_callback
+        )
+        self._activate_request(request)
+        self.requested.emit(request)
+        if QThread.currentThread() == self.thread():
+            self.wait_for_finished()
+        else:
+            # QThread.quit() must not release this wait or allow file cleanup.
+            request.done.wait()
+
+        return self._conversion_result(request)
+
+    def _activate_request(self, request: _CreateCopcRequest) -> None:
+        """Make the request visible to the GUI thread before queuing it.
+
+        :param request: Conversion request to mark as active.
+        :return: None. The request is stored under the shutdown lock.
+        :raises DataPreparationError: If another conversion is active.
+        :raises NgConnectError: If the upload is already canceled.
+        """
+        with self._lock:
+            # Shutdown cancels the feedback before checking for an active
+            # request under the same lock.
+            if request.feedback is not None and request.feedback.isCanceled():
+                raise NgConnectError("Request was canceled")
+            if self._request is not None:
+                raise DataPreparationError(
+                    "A COPC conversion is already active"
+                )
+            self._request = request
+
+    @staticmethod
+    def _conversion_result(
+        request: _CreateCopcRequest,
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Read the result of a completed conversion request.
+
+        :param request: Request whose completion event has been set.
+        :return: Processing outputs and the plain-text Processing log, if any.
+        :raises DataPreparationError: If conversion failed.
+        :raises NgConnectError: If the upload or conversion was canceled.
         """
         if request.feedback is not None and request.feedback.isCanceled():
-            request.finish(False, error_message="Request was canceled")
-            self.deleteLater()
+            raise NgConnectError("Request was canceled")
+        if request.canceled and request.start_error is None:
+            raise NgConnectError(
+                "COPC conversion was canceled",
+                user_message=QCoreApplication.translate(
+                    "CopcConversion", "COPC conversion was canceled"
+                ),
+            )
+        if request.outputs is None:
+            message = (
+                request.start_error
+                or f"Cannot create COPC from point-cloud source {request.source_path}"
+            )
+            diagnostic = request.diagnostic
+            if request.start_error and diagnostic:
+                diagnostic = f"{request.start_error}\n{diagnostic}"
+            raise _copc_error(message, diagnostic)
+        return request.outputs, request.diagnostic
+
+    def wait_for_finished(self) -> None:
+        """Wait in the GUI thread while still delivering task signals.
+
+        :return: None. The active request has finished, or there was none.
+        """
+        with self._lock:
+            request = self._request
+        if request is None:
             return
 
+        loop = QEventLoop()
+        flags = QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+        self.finished.connect(loop.quit)
+        try:
+            loop.exec(flags)
+        finally:
+            self.finished.disconnect(loop.quit)
+
+        # Qt can also exit the local loop when the application is quitting.
+        # Keep draining task events until Processing has actually finished.
+        while not request.done.is_set():
+            loop.processEvents(
+                flags | QEventLoop.ProcessEventsFlag.WaitForMoreEvents
+            )
+
+    @pyqtSlot(object)
+    def _start(self, request: _CreateCopcRequest) -> None:
+        """Create and register the Processing task in the GUI thread.
+
+        :param request: Active conversion request queued by ``run()``.
+        :return: None. The task is registered, or the request is finished if
+            no task can run.
+        """
+        feedback = request.feedback
+        task = None
+        manager = None
+        processing_feedback = None
+        try:
+            if feedback is not None and feedback.isCanceled():
+                self._finish(request)
+                return
+
+            processing_feedback = QgsProcessingFeedback()
+            task = self._create_task(request, processing_feedback)
+            if feedback is not None:
+                feedback.canceled.connect(
+                    self._cancel, Qt.ConnectionType.QueuedConnection
+                )
+                if feedback.isCanceled():
+                    self._finish(request)
+                    return
+
+            self._connect_progress(request, processing_feedback)
+            manager = QgsApplication.taskManager()
+            self._task = task
+            if manager.addTask(task):
+                return
+        except Exception as error:
+            if request.done.is_set():
+                return
+            request.start_error = str(error)
+            if (
+                manager is not None
+                and task is not None
+                and manager.taskId(task) > 0
+            ):
+                task.cancel()
+                return
+        else:
+            request.start_error = "Could not register QGIS Create COPC"
+        self._finish(
+            request,
+            diagnostic=(
+                processing_feedback.textLog()
+                if processing_feedback is not None
+                else ""
+            ),
+        )
+
+    def _create_task(
+        self,
+        request: _CreateCopcRequest,
+        processing_feedback: QgsProcessingFeedback,
+    ) -> QgsProcessingAlgRunnerTask:
+        """Create a Processing task and connect its terminal signals.
+
+        :param request: Request that provides the input and output paths and
+            receives the task result.
+        :param processing_feedback: Feedback for this Processing task.
+        :return: Configured task, ready to register with the task manager.
+        :raises DataPreparationError: If the algorithm is unavailable or
+            cannot be initialized.
+        """
         algorithm = QgsApplication.processingRegistry().algorithmById(
             "pdal:createcopc"
         )
         if algorithm is None:
-            request.finish(
-                False,
-                error_message="QGIS Create COPC algorithm is unavailable",
+            raise DataPreparationError(
+                "QGIS Create COPC algorithm is unavailable"
             )
-            self.deleteLater()
-            return
 
         context = QgsProcessingContext()
-        processing_feedback = QgsProcessingFeedback()
         task = QgsProcessingAlgRunnerTask(
             algorithm,
             {
@@ -150,19 +302,111 @@ class _CreateCopcTaskRunner(QObject):
             context,
             processing_feedback,
         )
-        if request.feedback is not None:
-            request.feedback.canceled.connect(task.cancel)
-
-        # QgsProcessingAlgRunnerTask retains references to these objects.
-        self._task_state = (context, processing_feedback, task)
+        if processing_feedback.isCanceled():
+            raise DataPreparationError("Cannot initialize QGIS Create COPC")
 
         def on_executed(successful: bool, outputs: Dict[str, Any]) -> None:
-            request.finish(successful, outputs)
-            self._task_state = None
-            self.deleteLater()
+            self._finish(
+                request,
+                outputs if successful else None,
+                diagnostic=processing_feedback.textLog(),
+                canceled=processing_feedback.isCanceled(),
+            )
+
+        def on_destroyed(
+            _object=None, _processing_state=(context, processing_feedback)
+        ) -> None:
+            # Keep the borrowed Processing objects alive until QGIS
+            # deletes the task, even after it has emitted executed.
+            self._finish(request)
 
         task.executed.connect(on_executed)
-        QgsApplication.taskManager().addTask(task)
+        task.destroyed.connect(on_destroyed)
+        return task
+
+    @staticmethod
+    def _connect_progress(
+        request: _CreateCopcRequest,
+        processing_feedback: QgsProcessingFeedback,
+    ) -> None:
+        """Forward Processing progress to the request's callback in the GUI.
+
+        :param request: Active request with an optional progress callback.
+        :param processing_feedback: Feedback that emits progress updates.
+        :return: None. If a callback is present, it receives the start status
+            and subsequent distinct percentages.
+        """
+        progress_callback = request.progress_callback
+        if progress_callback is None:
+            return
+
+        last_percent: Optional[int] = None
+        feedback_ref = ref(processing_feedback)
+        feedback = request.feedback
+
+        def on_progress(progress: float) -> None:
+            nonlocal last_percent
+            active_feedback = feedback_ref()
+            if (
+                request.done.is_set()
+                or active_feedback is None
+                or active_feedback.isCanceled()
+                or (feedback is not None and feedback.isCanceled())
+                or not 0 <= progress <= 100
+            ):
+                return
+            percent = int(progress)
+            if percent != last_percent:
+                last_percent = percent
+                progress_callback(percent)
+
+        processing_feedback.progressChanged.connect(
+            on_progress, Qt.ConnectionType.QueuedConnection
+        )
+        progress_callback(None)
+
+    @pyqtSlot()
+    def _cancel(self) -> None:
+        """Request cancellation of the current Processing task.
+
+        :return: None. Completion is reported separately by the task.
+        """
+        if self._task is not None:
+            self._task.cancel()
+
+    def _finish(
+        self,
+        request: _CreateCopcRequest,
+        outputs: Optional[Dict[str, Any]] = None,
+        *,
+        diagnostic: str = "",
+        canceled: bool = False,
+    ) -> None:
+        """Publish the outcome before waking threads waiting for the request.
+
+        :param request: Request to finish.
+        :param outputs: Processing outputs on success, otherwise ``None``.
+        :param diagnostic: Plain-text Processing log, if available.
+        :param canceled: Whether Processing canceled the task.
+        :return: None. The outcome of an already finished request is preserved.
+        """
+        if request.done.is_set():
+            return
+        if request.feedback is not None:
+            try:
+                request.feedback.canceled.disconnect(self._cancel)
+            except (RuntimeError, TypeError):
+                pass  # The request ended before cancellation was connected.
+
+        self._task = None
+        with self._lock:
+            self._request = None
+            if request.start_error is None:
+                request.outputs = outputs
+            request.diagnostic = diagnostic.strip() or None
+            request.canceled = canceled
+            request.done.set()
+        self.finished.emit()
 
 
 @dataclass(frozen=True)
@@ -197,14 +441,23 @@ class PointCloudUploadPreparer:
         self,
         feedback: Optional[QgsFeedback] = None,
         download_progress_callback: Optional[Callable[[int], None]] = None,
+        conversion: Optional[CopcConversion] = None,
+        conversion_progress_callback: Optional[
+            Callable[[Optional[int]], None]
+        ] = None,
     ) -> None:
         """Initialize a point-cloud upload preparer.
 
         :param feedback: Feedback controlling cancellation of preparation.
         :param download_progress_callback: Receives remote download progress.
+        :param conversion: Conversion shared with the upload job's shutdown.
+        :param conversion_progress_callback: Receives COPC progress in the GUI
+            thread; ``None`` indicates the start without a known percentage.
         """
         self._feedback = feedback
         self._download_progress_callback = download_progress_callback
+        self._conversion = conversion
+        self._conversion_progress_callback = conversion_progress_callback
 
     def prepare(self, layer: QgsPointCloudLayer) -> PreparedPointCloudFile:
         """Prepare a COPC payload from the layer's current source.
@@ -543,9 +796,11 @@ class PointCloudUploadPreparer:
         if temporary_directory is None:
             temporary_directory = self._temporary_directory()
         try:
+            output_layers, diagnostic = self._run_create_copc(
+                source_path, temporary_directory
+            )
             output_path = self._validate_copc_output(
-                source_path,
-                self._run_create_copc(source_path, temporary_directory),
+                source_path, output_layers, diagnostic
             )
             return PreparedPointCloudFile(output_path, temporary_directory)
         except Exception:
@@ -557,17 +812,20 @@ class PointCloudUploadPreparer:
         self,
         source_path: Path,
         output_layers: List[str],
+        diagnostic: Optional[str],
     ) -> Path:
         """Validate and return the single COPC output from Processing.
 
         :param source_path: Input passed to the Create COPC algorithm.
         :param output_layers: Paths reported by the Processing algorithm.
+        :param diagnostic: Plain-text Processing log, if available.
         :return: Existing non-empty COPC output path.
         :raises DataPreparationError: If Processing did not produce one valid COPC file.
         """
         if len(output_layers) != 1:
-            raise DataPreparationError(
-                f"Cannot create COPC from point-cloud source {source_path}"
+            raise _copc_error(
+                f"Cannot create COPC from point-cloud source {source_path}",
+                diagnostic,
             )
 
         output_path = Path(output_layers[0])
@@ -576,8 +834,8 @@ class PointCloudUploadPreparer:
             or not output_path.is_file()
             or output_path.stat().st_size == 0
         ):
-            raise DataPreparationError(
-                f"COPC output is invalid: {output_path}"
+            raise _copc_error(
+                f"COPC output is invalid: {output_path}", diagnostic
             )
 
         return output_path
@@ -586,42 +844,27 @@ class PointCloudUploadPreparer:
         self,
         source_path: Path,
         output_directory: Path,
-    ) -> List[str]:
+    ) -> Tuple[List[str], Optional[str]]:
         """Run Create COPC through a task created in the GUI thread.
 
         :param source_path: Existing point-cloud source file.
         :param output_directory: Directory for the Processing output.
-        :return: Paths reported by ``pdal:createcopc``.
+        :return: Paths reported by ``pdal:createcopc`` and the Processing log.
         :raises DataPreparationError: If the QGIS application or algorithm is unavailable.
         """
-        application = QCoreApplication.instance()
-        if application is None:
-            raise DataPreparationError("QGIS application is unavailable")
-
-        request = _CreateCopcRequest(
+        conversion = self._conversion or CopcConversion()
+        outputs, diagnostic = conversion.run(
             source_path,
             output_directory,
             self._feedback,
+            self._conversion_progress_callback,
         )
-        runner = _CreateCopcTaskRunner()
-        runner.moveToThread(application.thread())
-        loop = QEventLoop()
-        request.completed.connect(
-            loop.quit, Qt.ConnectionType.QueuedConnection
-        )
-        runner.requested.emit(request)
-        loop.exec()
-        self._raise_if_canceled()
-        if not request.successful:
-            raise DataPreparationError(
-                request.error_message
-                or f"Cannot create COPC from point-cloud source {source_path}"
-            )
-
-        output_layers = request.outputs.get("OUTPUT_LAYERS", [])
+        output_layers = outputs.get("OUTPUT_LAYERS", [])
         if not isinstance(output_layers, list):
-            raise DataPreparationError("Create COPC returned invalid output")
-        return [str(output) for output in output_layers]
+            raise _copc_error(
+                "Create COPC returned invalid output", diagnostic
+            )
+        return [str(output) for output in output_layers], diagnostic
 
     @staticmethod
     def _temporary_directory() -> Path:

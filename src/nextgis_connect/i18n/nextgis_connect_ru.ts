@@ -659,6 +659,19 @@ Editing may break existing references.</source>
     </message>
 </context>
 <context>
+    <name>CopcConversion</name>
+    <message>
+        <location filename="../legacy/ngw/qgis/point_cloud_upload_preparer.py" line="65"/>
+        <source>Could not convert the point cloud to COPC</source>
+        <translation>Не удалось конвертировать облако точек в COPC</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/qgis/point_cloud_upload_preparer.py" line="141"/>
+        <source>COPC conversion was canceled</source>
+        <translation>Конвертация в COPC отменена</translation>
+    </message>
+</context>
+<context>
     <name>CurrentUserCheck</name>
     <message>
         <location filename="../legacy/ngw_connection/application/diagnostics/checks/current_user.py" line="87"/>
@@ -4285,6 +4298,16 @@ Are you sure you want to continue?</source>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="837"/>
         <source>preparing</source>
         <translation>подготовка</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="976"/>
+        <source>converting to COPC</source>
+        <translation>конвертация в COPC</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="980"/>
+        <source>converting to COPC ({}%)</source>
+        <translation>конвертация в COPC ({}%)</translation>
     </message>
     <message>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="1221"/>
