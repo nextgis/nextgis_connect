@@ -18,7 +18,6 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Mapping, Optional, Tuple, Union
 
-from qgis._3d import QgsPointCloudLayer3DRenderer
 from qgis.core import (
     QgsApplication,
     QgsCoordinateReferenceSystem,
@@ -282,6 +281,11 @@ class QgisBatchLayerFactory:
 
         :param layer: Valid point-cloud layer to configure.
         """
+        try:
+            from qgis._3d import QgsPointCloudLayer3DRenderer
+        except ImportError:
+            return
+
         if layer.renderer3D() is not None:
             return
         if not layer.sync3DRendererTo2DRenderer():
