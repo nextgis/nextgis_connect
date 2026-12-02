@@ -2100,7 +2100,40 @@ Si la capa contiene cambios importantes que no se enviaron al servidor, se perde
     </message>
 </context>
 <context>
-    <name>NgConnectDock</name>
+    <name>NGWPointCloudLayer</name>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="71"/>
+        <source>This QGIS installation does not support point-cloud layers.</source>
+        <translation>Esta instalación de QGIS no admite capas de nubes de puntos.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="87"/>
+        <source>This QGIS version cannot add point-cloud layers using this authentication method. Use Basic authentication or update QGIS.</source>
+        <translation>Esta versión de QGIS no puede añadir capas de nubes de puntos mediante este método de autenticación. Use autenticación Básica o actualice QGIS.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="101"/>
+        <source>A secure HTTPS connection is required to add an authenticated point-cloud layer.</source>
+        <translation>Se requiere una conexión HTTPS segura para añadir una capa de nube de puntos autenticada.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="114"/>
+        <source>Adding this point-cloud layer requires storing credentials in its source URL.</source>
+        <translation>Para añadir esta capa de nube de puntos es necesario guardar las credenciales en su URL de origen.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="128"/>
+        <source>Could not load credentials for the point-cloud layer.</source>
+        <translation>No se pudieron cargar las credenciales para la capa de nube de puntos.</translation>
+    </message>
+</context>
+<context>
+<name>NgConnectDock</name>
+    <message>
+        <location filename="../legacy/shell/presentation/dock/ng_connect_dock.py" line="4060"/>
+        <source>This QGIS version cannot securely authenticate remote point-cloud layers. Replacing the source requires storing the connection credentials in the layer source. The credentials may be saved in the QGIS project or exposed in QGIS logs.</source>
+        <translation>Esta versión de QGIS no puede autenticar de forma segura capas remotas de nubes de puntos. Reemplazar el origen requiere guardar las credenciales de conexión en el origen de la capa. Las credenciales pueden guardarse en el proyecto QGIS o exponerse en los registros de QGIS.</translation>
+    </message>
     <message>
         <location filename="../legacy/shell/presentation/dock/ng_connect_dock.py" line="6020"/>
         <source>Close</source>
@@ -4385,6 +4418,31 @@ NextGIS Web: {ngw_version}</translation>
 </context>
 <context>
     <name>QgisResourceBatchImporter</name>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="141"/>
+        <source>Authentication warning</source>
+        <translation>Advertencia de autenticación</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="145"/>
+        <source>This QGIS version cannot securely authenticate remote point-cloud layers. To add them, NextGIS Connect must store the connection credentials in the layer source. The credentials may be saved in the QGIS project or exposed in QGIS logs.</source>
+        <translation>Esta versión de QGIS no puede autenticar de forma segura capas remotas de nubes de puntos. Para añadirlas, NextGIS Connect debe guardar las credenciales de conexión en el origen de la capa. Las credenciales pueden guardarse en el proyecto QGIS o exponerse en los registros de QGIS.</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="152"/>
+        <source>Do you want to continue?</source>
+        <translation>¿Desea continuar?</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="1323"/>
+        <source>Layer &quot;{}&quot; was not added to the map</source>
+        <translation>La capa &quot;{}&quot; no se añadió al mapa</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="1326"/>
+        <source>Adding the point-cloud layer requires storing credentials in its source URL.</source>
+        <translation>Para añadir la capa de nube de puntos es necesario guardar las credenciales en su URL de origen.</translation>
+    </message>
     <message>
         <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="306"/>
         <source>Resources can&apos;t be added to the map</source>

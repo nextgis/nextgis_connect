@@ -3963,15 +3963,27 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         if len(uploaded_layers) == 0:
             return
 
-        if not self.__confirm_uploaded_layers_replacement(uploaded_layers):
+        layers_requiring_consent = {
+            index
+            for index, uploaded_layer in enumerate(uploaded_layers)
+            if isinstance(uploaded_layer.ngw_resource, NGWPointCloudLayer)
+            and uploaded_layer.ngw_resource.needs_credentials_in_url
+        }
+        if not self.__confirm_uploaded_layers_replacement(
+            uploaded_layers,
+            warn_about_url_credentials=bool(layers_requiring_consent),
+        ):
             return
 
         replaced_layers = []
         skipped_layers = []
-        for uploaded_layer in uploaded_layers:
+        for index, uploaded_layer in enumerate(uploaded_layers):
             qgs_layer = uploaded_layer.qgs_map_layer
             try:
-                self.__replace_uploaded_layer_source(uploaded_layer)
+                self.__replace_uploaded_layer_source(
+                    uploaded_layer,
+                    allow_credentials_in_url=index in layers_requiring_consent,
+                )
             except Exception as error:
                 logger.exception(
                     'Could not replace source for layer "%s"',
@@ -4032,7 +4044,10 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         return replaceable_layers
 
     def __confirm_uploaded_layers_replacement(
-        self, uploaded_layers: List[UploadedLayerResource]
+        self,
+        uploaded_layers: List[UploadedLayerResource],
+        *,
+        warn_about_url_credentials: bool,
     ) -> bool:
         layer_names = [
             uploaded_layer.qgs_map_layer.name()
@@ -4051,6 +4066,14 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         if len(layer_names) > 0:
             message += "\n\n" + "\n".join(layer_names)
 
+        if warn_about_url_credentials:
+            message += "\n\n" + self.tr(
+                "This QGIS version cannot securely authenticate remote point-cloud "
+                "layers. Replacing the source requires storing the connection "
+                "credentials in the layer source. The credentials may be saved in "
+                "the QGIS project or exposed in QGIS logs."
+            )
+
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(self.tr("Replace local layers"))
@@ -4064,7 +4087,10 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         return box.exec() == QMessageBox.StandardButton.Yes
 
     def __replace_uploaded_layer_source(
-        self, uploaded_layer: UploadedLayerResource
+        self,
+        uploaded_layer: UploadedLayerResource,
+        *,
+        allow_credentials_in_url: bool,
     ) -> None:
         qgs_layer = uploaded_layer.qgs_map_layer
         ngw_resource = uploaded_layer.ngw_resource
@@ -4091,6 +4117,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             self.__replace_uploaded_point_cloud_layer_source(
                 qgs_layer,
                 ngw_resource,
+                allow_credentials_in_url=allow_credentials_in_url,
             )
             return
 
@@ -4200,13 +4227,18 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         self,
         qgs_layer: QgsPointCloudLayer,
         ngw_layer: NGWPointCloudLayer,
+        *,
+        allow_credentials_in_url: bool,
     ) -> None:
         """Replace a local point-cloud source with its NGW COPC endpoint.
 
         :param qgs_layer: Project layer whose source will be replaced.
         :param ngw_layer: Newly uploaded NGW point-cloud resource.
+        :param allow_credentials_in_url: Whether the user consented to URL credentials.
         """
-        source, name, provider = ngw_layer.layer_params
+        source, name, provider = ngw_layer.layer_params(
+            allow_credentials_in_url=allow_credentials_in_url
+        )
         self.__set_layer_source(qgs_layer, source, name, provider)
         self.__set_ngw_layer_properties(qgs_layer, ngw_layer)
 

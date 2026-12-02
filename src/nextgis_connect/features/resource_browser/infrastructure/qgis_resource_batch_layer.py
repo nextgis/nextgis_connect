@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
+import re
 from dataclasses import dataclass
 from typing import Dict, Mapping, Optional, Tuple, Union
 
@@ -36,6 +37,15 @@ from nextgis_connect.platform.logging import logger
 from nextgis_connect.platform.tasks import NgConnectTask
 
 BatchLayerId = Union[QModelIndex, int]
+
+_URL_CREDENTIALS_PATTERN = re.compile(
+    r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s]+@"
+)
+
+
+def redact_url_credentials(value: str) -> str:
+    """Remove userinfo from URLs before exposing provider diagnostics."""
+    return _URL_CREDENTIALS_PATTERN.sub(r"\g<scheme>***@", value)
 
 
 @dataclass(frozen=True)
@@ -259,7 +269,7 @@ class QgisBatchLayerFactory:
             return None
 
         if not layer.isValid():
-            error = layer.error().summary()
+            error = redact_url_credentials(layer.error().summary())
             logger.warning(f'Layer "{parameters.name}" is not valid: {error}')
             return layer
 

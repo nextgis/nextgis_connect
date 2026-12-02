@@ -60,6 +60,7 @@ from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batc
     BatchLayerId,
     QgisBatchLayerFactory,
     QgisLayerCreationParameters,
+    redact_url_credentials,
 )
 from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batch_layer_metadata import (
     QgisVectorLayerMetadataApplicator,
@@ -296,7 +297,7 @@ class QgisResourceBatchImporter(QObject):
             self.__last_status = ResourceBatchImportStatus.CANCELLED
             return
 
-        except NgwError as error:
+        except NgConnectError as error:
             self.__last_status = ResourceBatchImportStatus.FAILED
             NgConnectInterface.instance().notifier.display_exception(error)
             return
@@ -1081,7 +1082,7 @@ class QgisResourceBatchImporter(QObject):
         if isinstance(resource, NGWRasterLayer):
             return self.__collect_params_for_cog_raster_layer(resource)
         if isinstance(resource, NGWPointCloudLayer):
-            return resource.layer_params
+            return self.__collect_params_for_point_cloud_layer(resource)
         if isinstance(resource, TMS_LAYER_RESOURCE_TYPES):
             return resource.layer_params
 
@@ -1308,6 +1309,34 @@ class QgisResourceBatchImporter(QObject):
 
         return raster_layer.layer_params
 
+    def __collect_params_for_point_cloud_layer(
+        self, point_cloud_layer: NGWPointCloudLayer
+    ) -> LayerParams:
+        if not point_cloud_layer.needs_credentials_in_url:
+            return point_cloud_layer.layer_params()
+
+        if self.__interaction.confirm_point_cloud_credentials_in_url():
+            return point_cloud_layer.layer_params(
+                allow_credentials_in_url=True
+            )
+
+        if not self.__is_mass_adding:
+            raise ResourceImportCancelledError
+
+        self.__skipped_resources.add(point_cloud_layer.resource_id)
+        user_message = self.tr('Layer "{}" was not added to the map').format(
+            point_cloud_layer.display_name
+        )
+        detail = self.tr(
+            "Adding the point-cloud layer requires storing credentials in its "
+            "source URL."
+        )
+        self.__warnings.append(
+            NgConnectWarning(user_message=user_message, detail=detail)
+        )
+        logger.warning(user_message)
+        return ("", "", "")
+
     def __create_layers(self) -> None:
         if len(self.__layers_params) == 0:
             return
@@ -1345,7 +1374,7 @@ class QgisResourceBatchImporter(QObject):
             if layer.isValid():
                 continue
 
-            error_summary = layer.error().summary()
+            error_summary = redact_url_credentials(layer.error().summary())
             layer_name = layer.name()
             context = self.__adding_error_contexts.get(
                 insertion_id,

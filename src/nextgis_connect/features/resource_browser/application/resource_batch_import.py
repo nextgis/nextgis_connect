@@ -51,6 +51,9 @@ class ResourceBatchImportInteraction(Protocol):
     def should_skip_wfs_with_z(self) -> bool:
         """Return whether WFS layers with Z geometry must be skipped."""
 
+    def confirm_point_cloud_credentials_in_url(self) -> bool:
+        """Return whether credentials may be stored in COPC layer sources."""
+
     def should_skip_after_error(
         self,
         error: Exception,

@@ -26,6 +26,7 @@ from qgis.core import (
     QgsGeometry,
     QgsMapLayerProxyModel,
     QgsMapLayerType,
+    QgsProviderMetadata,
     QgsRasterFileWriter,  # noqa: F401
     QgsWkbTypes,
 )
@@ -148,6 +149,17 @@ def is_mvt_supported() -> bool:
         provider_registry is not None
         and provider_registry.providerMetadata("vectortile") is not None
     )
+
+
+def is_copc_authcfg_supported(provider_metadata: QgsProviderMetadata) -> bool:
+    """Return whether the COPC provider preserves ``authcfg`` in its URI."""
+    path = "https://example.invalid/point-cloud.copc.laz"
+    auth_config_id = "ngwcopc"
+    uri = provider_metadata.encodeUri(
+        {"path": path, "authcfg": auth_config_id}
+    )
+    parts = provider_metadata.decodeUri(uri)
+    return parts.get("path") == path and parts.get("authcfg") == auth_config_id
 
 
 if Qgis.versionInt() >= QGIS_3_34 or TYPE_CHECKING:

@@ -2100,7 +2100,40 @@ If a layer contains important changes that were not sent to the server, they wil
     </message>
 </context>
 <context>
-    <name>NgConnectDock</name>
+    <name>NGWPointCloudLayer</name>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="71"/>
+        <source>This QGIS installation does not support point-cloud layers.</source>
+        <translation>Эта установка QGIS не поддерживает слои облаков точек.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="87"/>
+        <source>This QGIS version cannot add point-cloud layers using this authentication method. Use Basic authentication or update QGIS.</source>
+        <translation>Эта версия QGIS не может добавлять слои облаков точек с выбранным способом аутентификации. Используйте аутентификацию Basic или обновите QGIS.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="101"/>
+        <source>A secure HTTPS connection is required to add an authenticated point-cloud layer.</source>
+        <translation>Для добавления защищённого слоя облака точек требуется безопасное HTTPS-соединение.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="114"/>
+        <source>Adding this point-cloud layer requires storing credentials in its source URL.</source>
+        <translation>Для добавления этого слоя облака точек необходимо сохранить учётные данные в его исходном URL.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="128"/>
+        <source>Could not load credentials for the point-cloud layer.</source>
+        <translation>Не удалось получить учётные данные для слоя облака точек.</translation>
+    </message>
+</context>
+<context>
+<name>NgConnectDock</name>
+    <message>
+        <location filename="../legacy/shell/presentation/dock/ng_connect_dock.py" line="4060"/>
+        <source>This QGIS version cannot securely authenticate remote point-cloud layers. Replacing the source requires storing the connection credentials in the layer source. The credentials may be saved in the QGIS project or exposed in QGIS logs.</source>
+        <translation>Эта версия QGIS не поддерживает безопасную аутентификацию удалённых слоёв облаков точек. Для замены источника необходимо сохранить учётные данные соединения в исходном URL слоя. Учётные данные могут быть сохранены в проекте QGIS или раскрыты в журнале QGIS.</translation>
+    </message>
     <message>
         <location filename="../legacy/shell/presentation/dock/ng_connect_dock.py" line="6020"/>
         <source>Close</source>
@@ -4390,6 +4423,31 @@ NextGIS Web: {ngw_version}</translation>
 </context>
 <context>
     <name>QgisResourceBatchImporter</name>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="141"/>
+        <source>Authentication warning</source>
+        <translation>Предупреждение об аутентификации</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="145"/>
+        <source>This QGIS version cannot securely authenticate remote point-cloud layers. To add them, NextGIS Connect must store the connection credentials in the layer source. The credentials may be saved in the QGIS project or exposed in QGIS logs.</source>
+        <translation>Эта версия QGIS не поддерживает безопасную аутентификацию удалённых слоёв облаков точек. Чтобы добавить их, NextGIS Connect должен сохранить учётные данные соединения в исходном URL слоя. Учётные данные могут быть сохранены в проекте QGIS или раскрыты в журнале QGIS.</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/presentation/resource_import_interaction.py" line="152"/>
+        <source>Do you want to continue?</source>
+        <translation>Продолжить?</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="1323"/>
+        <source>Layer &quot;{}&quot; was not added to the map</source>
+        <translation>Слой &quot;{}&quot; не был добавлен на карту</translation>
+    </message>
+    <message>
+        <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="1326"/>
+        <source>Adding the point-cloud layer requires storing credentials in its source URL.</source>
+        <translation>Для добавления слоя облака точек необходимо сохранить учётные данные в его исходном URL.</translation>
+    </message>
     <message>
         <location filename="../legacy/tree_widget/view.py" line="302"/>
         <source>All resources of the Web GIS will be added to QGIS. Do you want to continue?</source>
