@@ -18,7 +18,12 @@ from enum import Enum, auto
 from typing import Optional, Tuple
 from urllib.parse import ParseResult, urljoin, urlparse
 
-from qgis.core import QgsProviderMetadata, QgsProviderRegistry
+from qgis.core import (
+    QgsCoordinateReferenceSystem,
+    QgsPointCloudLayer,
+    QgsProviderMetadata,
+    QgsProviderRegistry,
+)
 from qgis.PyQt.QtCore import QCoreApplication
 
 from nextgis_connect.legacy.ngw_connection.application.connections_manager import (
@@ -31,6 +36,7 @@ from nextgis_connect.platform.qgis.compat import is_copc_authcfg_supported
 from nextgis_connect.platform.qgis.errors import ErrorCode, NgConnectError
 
 from .ngw_resource import NGWResource
+from .point_cloud_srs import SRS_COLLECTION_URL
 
 
 class _CopcAuthentication(Enum):
@@ -127,6 +133,34 @@ class NGWPointCloudLayer(NGWResource):
 
         resource_uri = provider_metadata.encodeUri(uri_config)
         return resource_uri, self.display_name, "copc"
+
+    def apply_fallback_crs(self, layer: QgsPointCloudLayer) -> None:
+        """Assign the resource's SRS if the COPC provider reports no valid CRS.
+
+        :param layer: Valid QGIS point-cloud layer backed by this resource.
+        :return: None. Any fallback CRS is assigned to the layer in place.
+        :raises NgConnectError: If the fallback SRS cannot be fetched or does
+            not define a valid CRS.
+        """
+        if layer.dataProvider().crs().isValid():
+            return
+
+        srs = self._json.get(self.type_id, {}).get("srs")
+        if srs is not None:
+            srs_id = srs["id"]
+            definition = self.connection.get(f"{SRS_COLLECTION_URL}{srs_id}")
+            crs = QgsCoordinateReferenceSystem.fromWkt(definition["wkt"])
+            if crs.isValid():
+                layer.setCrs(crs)
+                return
+
+        # fmt: off
+        message = QCoreApplication.translate(
+            "NGWPointCloudLayer",
+            'Could not determine the coordinate system of point-cloud layer "{}".'
+        ).format(layer.name())
+        # fmt: on
+        raise NgConnectError(user_message=message, code=ErrorCode.AddingError)
 
     def _connection(self) -> Optional[NgwConnection]:
         return NgwConnectionsManager().connection(self.connection_id)

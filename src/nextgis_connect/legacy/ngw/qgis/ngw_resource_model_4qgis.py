@@ -54,6 +54,7 @@ from nextgis_connect.legacy.ngw.core.ngw_vector_layer import NGWVectorLayer
 from nextgis_connect.legacy.ngw.core.ngw_webmap import (
     NGWWebMap,
     NGWWebMapGroup,
+    NGWWebMapItem,
     NGWWebMapLayer,
     NGWWebMapRoot,
     WebMapBaseMap,
@@ -663,9 +664,12 @@ class QGISResourceJob(NGWResourceModelJob):
     ) -> NGWPointCloudLayer:
         """Create an NGW resource from a QGIS point-cloud layer.
 
-        :param qgs_point_cloud_layer: Layer to prepare and upload.
+        :param qgs_point_cloud_layer: Layer to prepare and upload. Its assigned
+            CRS is used only if the prepared COPC has no CRS.
         :param ngw_parent_resource: Destination NGW resource group.
         :return: Newly created NGW point-cloud layer.
+        :raises DataPreparationError: If the source cannot be prepared or no
+            unique NGW SRS can be resolved.
         """
         self._raise_if_canceled()
         new_layer_name = self.unique_resource_name(
@@ -700,12 +704,11 @@ class QGISResourceJob(NGWResourceModelJob):
 
         prepared_file = self.prepareImportPointCloudFile(qgs_point_cloud_layer)
         try:
-            srs_id = qgs_point_cloud_layer.crs().postgisSrid()
             ngw_point_cloud_layer = ResourceCreator.create_point_cloud_layer(
                 ngw_parent_resource,
                 str(prepared_file.upload_path),
                 new_layer_name,
-                srs_id if srs_id > 0 else None,
+                qgs_point_cloud_layer.crs(),
                 upload_file_callback,
                 create_layer_callback,
                 metadata=ResourceCreator.resource_creation_metadata(
@@ -1882,11 +1885,24 @@ class QGISResourcesUploader(QGISResourceJob):
 
     def add_layer(
         self,
-        ngw_resource_group,
+        ngw_resource_group: NGWGroupResource,
         layer_tree_item: QgsLayerTreeLayer,
-        ngw_webmap_item,
-        ngw_webmap_basemaps,
-    ):
+        ngw_webmap_item: NGWWebMapItem,
+        ngw_webmap_basemaps: List[WebMapBaseMap],
+    ) -> None:
+        """Upload a layer and record the resources that were created.
+
+        In a batch, upload failures are reported through the warning signal
+        so the remaining layers can be processed.
+
+        :param ngw_resource_group: Destination group on the NGW server.
+        :param layer_tree_item: Source layer node in the QGIS layer tree.
+        :param ngw_webmap_item: Parent for any web map entries created.
+        :param ngw_webmap_basemaps: List to which any created basemap is added.
+        :return: None. Created resources are recorded in the job result.
+        :raises Exception: If an upload fails for a single selected layer or
+            the operation is canceled.
+        """
         self._raise_if_canceled()
         try:
             ngw_resources = self.importQGISMapLayer(
@@ -1906,12 +1922,18 @@ class QGISResourcesUploader(QGISResourceJob):
             )
 
             if has_several_elements or group_selected:
-                self.warningOccurred.emit(
-                    JobError(
-                        f'Uploading layer "{layer_tree_item.layer().name()}" failed. Skipped.',
-                        e,
+                layer = layer_tree_item.layer()
+                if isinstance(layer, QgsPointCloudLayer) and isinstance(
+                    e, NgConnectError
+                ):
+                    self.warningOccurred.emit(e)
+                else:
+                    self.warningOccurred.emit(
+                        JobError(
+                            f'Uploading layer "{layer.name()}" failed. Skipped.',
+                            e,
+                        )
                     )
-                )
                 return
             else:
                 raise e

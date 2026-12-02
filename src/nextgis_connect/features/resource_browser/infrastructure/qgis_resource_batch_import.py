@@ -23,6 +23,7 @@ from qgis.core import (
     QgsLayerTreeLayer,
     QgsLayerTreeRegistryBridge,
     QgsMapLayer,
+    QgsPointCloudLayer,
     QgsProject,
     QgsVectorLayer,
 )
@@ -1370,34 +1371,57 @@ class QgisResourceBatchImporter(QObject):
         )
 
     def __remove_invalid_layers_after_user_choice(self) -> None:
-        for insertion_id, layer in list(self.__layers.items()):
-            if layer.isValid():
-                continue
+        """Validate created layers and discard those the user chooses to skip.
 
+        :return: None. Skipped layers are removed from the pending batch.
+        :raises NgConnectError: If validation fails and the layer is not skipped.
+        """
+        for insertion_id, layer in list(self.__layers.items()):
+            try:
+                self.__validate_created_layer(insertion_id, layer)
+            except NgConnectError as error:
+                context = self.__adding_error_contexts.get(
+                    insertion_id,
+                    ResourceAddingErrorContext(
+                        display_name=layer.name(),
+                        insertion_id=insertion_id,
+                    ),
+                )
+                if not self.__skip_after_adding_error(error, context):
+                    raise
+
+                self.__layers.pop(insertion_id)
+                layer.deleteLater()
+
+    def __validate_created_layer(
+        self, insertion_id: InsertionId, layer: QgsMapLayer
+    ) -> None:
+        """Check the layer and supply the NGW CRS for a COPC without a valid CRS.
+
+        :param insertion_id: Pending layer key. For a selected cloud resource,
+            this is the tree model index that identifies the NGW resource.
+        :param layer: Newly created QGIS layer, before insertion into the project.
+        :return: None. A fallback CRS is assigned to the layer in place.
+        :raises NgConnectError: If the layer is invalid or its required fallback
+            CRS cannot be resolved.
+        """
+        if not layer.isValid():
             error_summary = redact_url_credentials(layer.error().summary())
-            layer_name = layer.name()
-            context = self.__adding_error_contexts.get(
-                insertion_id,
-                ResourceAddingErrorContext(
-                    display_name=layer_name,
-                    insertion_id=insertion_id,
-                ),
-            )
-            error = NgConnectError(
-                log_message=(
-                    f'Layer "{layer_name}" is not valid: {error_summary}'
-                ),
+            raise NgConnectError(
+                log_message=f'Layer "{layer.name()}" is not valid: {error_summary}',
                 user_message=self.tr(
                     'Layer "{}" can\'t be added to the map'
-                ).format(layer_name),
+                ).format(layer.name()),
                 detail=error_summary,
                 code=ErrorCode.AddingError,
             )
-            if not self.__skip_after_adding_error(error, context):
-                raise error
 
-            self.__layers.pop(insertion_id, None)
-            layer.deleteLater()
+        if isinstance(layer, QgsPointCloudLayer) and isinstance(
+            insertion_id, QModelIndex
+        ):
+            resource = insertion_id.data(QNGWResourceItem.NGWResourceRole)
+            if isinstance(resource, NGWPointCloudLayer):
+                resource.apply_fallback_crs(layer)
 
     def __process_indexes_list(self) -> None:
         def has_parent_in_list(index: QModelIndex) -> bool:

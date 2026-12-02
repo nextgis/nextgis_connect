@@ -2126,6 +2126,34 @@ If a layer contains important changes that were not sent to the server, they wil
         <source>Could not load credentials for the point-cloud layer.</source>
         <translation>Не удалось получить учётные данные для слоя облака точек.</translation>
     </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="158"/>
+        <source>Could not determine the coordinate system of point-cloud layer &quot;{}&quot;.</source>
+        <translation>Не удалось определить систему координат слоя облака точек «{}».</translation>
+    </message>
+</context>
+<context>
+    <name>PointCloudSrs</name>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="61"/>
+        <source>Cannot upload point-cloud layer &quot;{}&quot;.</source>
+        <translation>Не удалось выгрузить слой облака точек «{}».</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="74"/>
+        <source>The point-cloud file has no coordinate system. Assign its coordinate system to the layer in QGIS and try again.</source>
+        <translation>В файле облака точек не указана система координат. Назначьте слою его систему координат в QGIS и повторите выгрузку.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="87"/>
+        <source>The coordinate system &quot;{}&quot; is not registered in Web GIS. Add it in the &quot;Spatial reference systems&quot; section or ask your administrator, then try again.</source>
+        <translation>Система координат «{}» не зарегистрирована в Веб ГИС. Добавьте её в разделе «Системы координат» или обратитесь к администратору, затем повторите выгрузку.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="98"/>
+        <source>Several registered coordinate systems match &quot;{}&quot;: {}. Upload the file in the Web GIS web interface and select the coordinate system explicitly.</source>
+        <translation>Для системы координат «{}» найдено несколько совпадений: {}. Загрузите файл через веб-интерфейс Веб ГИС и выберите нужную систему координат.</translation>
+    </message>
 </context>
 <context>
 <name>NgConnectDock</name>

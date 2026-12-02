@@ -4232,14 +4232,33 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
     ) -> None:
         """Replace a local point-cloud source with its NGW COPC endpoint.
 
+        Restore the original source and CRS if the replacement cannot be opened
+        or the required fallback CRS cannot be assigned.
+
         :param qgs_layer: Project layer whose source will be replaced.
         :param ngw_layer: Newly uploaded NGW point-cloud resource.
         :param allow_credentials_in_url: Whether the user consented to URL credentials.
+        :return: None. The existing project layer is updated in place.
+        :raises NgConnectError: If the remote source or its required fallback
+            CRS cannot be used.
         """
         source, name, provider = ngw_layer.layer_params(
             allow_credentials_in_url=allow_credentials_in_url
         )
+        old_source, old_name, old_provider = self.__layer_source_info(
+            qgs_layer
+        )
+        old_crs = qgs_layer.crs()
         self.__set_layer_source(qgs_layer, source, name, provider)
+        try:
+            ngw_layer.apply_fallback_crs(qgs_layer)
+        except Exception:
+            self.__set_layer_source(
+                qgs_layer, old_source, old_name, old_provider
+            )
+            qgs_layer.setCrs(old_crs)
+            raise
+
         self.__set_ngw_layer_properties(qgs_layer, ngw_layer)
 
     def __detached_container_path(self, ngw_layer: NGWVectorLayer) -> Path:
@@ -4272,15 +4291,33 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             "ngw_resource_id", ngw_resource.resource_id
         )
 
-    def __layer_source_info(self, qgs_layer: QgsMapLayer):
+    def __layer_source_info(
+        self, qgs_layer: QgsMapLayer
+    ) -> Tuple[str, str, str]:
+        """Capture the arguments needed to reopen the layer's current source.
+
+        :param qgs_layer: QGIS layer whose current source is read.
+        :return: Source URI, layer name, and provider key, in that order.
+        """
         return (qgs_layer.source(), qgs_layer.name(), qgs_layer.providerType())
 
     def __set_layer_source(
         self, qgs_layer: QgsMapLayer, source: str, name: str, provider: str
     ) -> None:
+        """Open a new source in place, reverting if the layer becomes invalid.
+
+        :param qgs_layer: Existing QGIS layer to update.
+        :param source: New source URI.
+        :param name: Display name after a successful replacement.
+        :param provider: QGIS provider key for the new source.
+        :return: None.
+        :raises NgConnectError: If the layer is invalid after opening the new
+            source. The previous URI, name, provider, and CRS are restored.
+        """
         old_source, old_name, old_provider = self.__layer_source_info(
             qgs_layer
         )
+        old_crs = qgs_layer.crs()
         qgs_layer.setDataSource(source, name, provider)
         qgs_layer.setName(name)
         if qgs_layer.isValid():
@@ -4288,6 +4325,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
 
         qgs_layer.setDataSource(old_source, old_name, old_provider)
         qgs_layer.setName(old_name)
+        qgs_layer.setCrs(old_crs)
         raise NgConnectError(
             "QGIS layer is invalid after source replacement",
             user_message=self.tr("Layer source was not replaced"),

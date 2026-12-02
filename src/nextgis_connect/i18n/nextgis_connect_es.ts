@@ -2126,6 +2126,34 @@ Si la capa contiene cambios importantes que no se enviaron al servidor, se perde
         <source>Could not load credentials for the point-cloud layer.</source>
         <translation>No se pudieron cargar las credenciales para la capa de nube de puntos.</translation>
     </message>
+    <message>
+        <location filename="../legacy/ngw/core/ngw_point_cloud_layer.py" line="158"/>
+        <source>Could not determine the coordinate system of point-cloud layer &quot;{}&quot;.</source>
+        <translation>No se pudo determinar el sistema de coordenadas de la capa de nube de puntos «{}».</translation>
+    </message>
+</context>
+<context>
+    <name>PointCloudSrs</name>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="61"/>
+        <source>Cannot upload point-cloud layer &quot;{}&quot;.</source>
+        <translation>No se pudo cargar la capa de nube de puntos «{}».</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="74"/>
+        <source>The point-cloud file has no coordinate system. Assign its coordinate system to the layer in QGIS and try again.</source>
+        <translation>El archivo de nube de puntos no tiene un sistema de coordenadas. Asigne a la capa su sistema de coordenadas en QGIS y vuelva a intentarlo.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="87"/>
+        <source>The coordinate system &quot;{}&quot; is not registered in Web GIS. Add it in the &quot;Spatial reference systems&quot; section or ask your administrator, then try again.</source>
+        <translation>El sistema de coordenadas «{}» no está registrado en Web GIS. Añádalo en la sección «Sistemas de referencia espacial» o póngase en contacto con el administrador y vuelva a intentarlo.</translation>
+    </message>
+    <message>
+        <location filename="../legacy/ngw/core/point_cloud_srs.py" line="98"/>
+        <source>Several registered coordinate systems match &quot;{}&quot;: {}. Upload the file in the Web GIS web interface and select the coordinate system explicitly.</source>
+        <translation>Varios sistemas de coordenadas registrados coinciden con «{}»: {}. Cargue el archivo desde la interfaz web de Web GIS y seleccione explícitamente el sistema de coordenadas.</translation>
+    </message>
 </context>
 <context>
 <name>NgConnectDock</name>

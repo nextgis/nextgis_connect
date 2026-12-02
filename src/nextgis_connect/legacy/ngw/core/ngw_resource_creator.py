@@ -18,12 +18,25 @@ import configparser
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional
 
-from qgis.core import QgsApplication, QgsFeedback, QgsMapLayer
+from qgis.core import (
+    QgsApplication,
+    QgsCoordinateReferenceSystem,
+    QgsFeedback,
+    QgsMapLayer,
+)
 
 from nextgis_connect.legacy.ngw.qgis.layer_source_sanitizer import (
     QgisLayerSourceSanitizer,
 )
+from nextgis_connect.legacy.ngw.qgis.qgis_ngw_connection import (
+    TUS_UPLOAD_FILE_URL,
+)
 from nextgis_connect.legacy.settings import NgConnectSettings
+from nextgis_connect.platform.logging import logger
+from nextgis_connect.platform.qgis.errors import (
+    DataPreparationError,
+    NgConnectError,
+)
 
 from .ngw_group_resource import NGWGroupResource
 from .ngw_ogcf_service import NGWOgcfService
@@ -34,6 +47,7 @@ from .ngw_resource import NGWResource
 from .ngw_tileset import NGWTileset
 from .ngw_vector_layer import NGWVectorLayer
 from .ngw_wfs_service import NGWWfsService
+from .point_cloud_srs import resolve_upload_srs
 
 
 class ResourceCreator:
@@ -268,23 +282,25 @@ class ResourceCreator:
         parent_ngw_resource: NGWGroupResource,
         filename: str,
         layer_name: str,
-        srs_id: Optional[int],
+        layer_crs: QgsCoordinateReferenceSystem,
         upload_callback: Callable[[int, int, Optional[int]], None],
         create_callback: Callable[[], None],
         metadata: Optional[Dict[str, str]] = None,
         feedback: Optional[QgsFeedback] = None,
     ) -> NGWPointCloudLayer:
-        """Create an NGW point-cloud layer from a prepared COPC file.
+        """Upload and inspect a prepared COPC file before creating its resource.
 
         :param parent_ngw_resource: Group that will own the new resource.
         :param filename: COPC file path to upload.
         :param layer_name: Display name for the new resource.
-        :param srs_id: NGW SRS identifier when the source has an EPSG CRS.
+        :param layer_crs: QGIS layer CRS used only if the COPC has no CRS.
         :param upload_callback: Receives TUS upload progress.
         :param create_callback: Runs before the server resource request.
         :param metadata: Optional resource metadata to attach.
         :param feedback: Feedback controlling cancellation of upload and creation.
         :return: Newly created NGW point-cloud layer.
+        :raises DataPreparationError: If the upload cannot be matched to a
+            unique SRS in the destination catalog.
         """
         connection = parent_ngw_resource.res_factory.connection
         point_cloud_file_desc = connection.tus_upload_file(
@@ -293,9 +309,23 @@ class ResourceCreator:
             feedback=feedback,
         )
 
-        point_cloud_params: Dict[str, Any] = dict(source=point_cloud_file_desc)
-        if srs_id is not None:
-            point_cloud_params["srs"] = dict(id=srs_id)
+        upload_id = point_cloud_file_desc["id"]
+        try:
+            srs_id = resolve_upload_srs(
+                connection, upload_id, layer_crs, layer_name, feedback
+            )
+        except DataPreparationError:
+            try:
+                connection.delete(
+                    TUS_UPLOAD_FILE_URL + upload_id, feedback=feedback
+                )
+            except NgConnectError:
+                logger.warning(
+                    "Could not discard point-cloud upload %s",
+                    upload_id,
+                    exc_info=True,
+                )
+            raise
 
         url = parent_ngw_resource.get_api_collection_url()
         params: Dict[str, Any] = dict(
@@ -304,7 +334,9 @@ class ResourceCreator:
                 parent=dict(id=parent_ngw_resource.resource_id),
                 display_name=layer_name,
             ),
-            point_cloud_layer=point_cloud_params,
+            point_cloud_layer=dict(
+                source=point_cloud_file_desc, srs=dict(id=srs_id)
+            ),
         )
         ResourceCreator._add_metadata(params, metadata)
         create_callback()

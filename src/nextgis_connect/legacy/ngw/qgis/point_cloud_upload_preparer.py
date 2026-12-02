@@ -223,15 +223,17 @@ class PointCloudUploadPreparer:
 
     @staticmethod
     def _validate_layer(layer: QgsPointCloudLayer) -> None:
-        """Validate a point-cloud layer before its source is read.
+        """Validate the layer before reading its source for upload.
+
+        The layer CRS can be invalid; SRS resolution happens after the
+        prepared COPC is inspected on the server.
 
         :param layer: Source QGIS point-cloud layer.
-        :raises DataPreparationError: If the layer or its CRS is invalid.
+        :return: None.
+        :raises DataPreparationError: If the layer is invalid.
         """
         if not layer.isValid():
             raise DataPreparationError("Point-cloud layer is not valid")
-        if not layer.crs().isValid():
-            raise DataPreparationError("Point-cloud layer CRS is not valid")
 
     def _prepare_remote_source(
         self,
