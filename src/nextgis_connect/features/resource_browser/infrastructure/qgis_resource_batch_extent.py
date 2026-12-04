@@ -17,7 +17,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import FrozenSet, List, Optional, Sequence, Set
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -28,6 +28,7 @@ from qgis.core import (
 from qgis.gui import QgsMapCanvas
 
 from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_extent import (
+    QgisLayerSourceExtentApplicator,
     QgisMapCanvasExtentApplicator,
 )
 from nextgis_connect.legacy.detached_editing.utils import is_ngw_container
@@ -238,7 +239,13 @@ class ResourceExtentResolver:
         self,
         subjects: Sequence[ResourceExtentSubject],
     ) -> List[QgsReferencedRectangle]:
-        extents: List[QgsReferencedRectangle] = []
+        return list(self.resolve_by_key(subjects).values())
+
+    def resolve_by_key(
+        self,
+        subjects: Sequence[ResourceExtentSubject],
+    ) -> Dict[ResourceExtentKey, QgsReferencedRectangle]:
+        extents: Dict[ResourceExtentKey, QgsReferencedRectangle] = {}
         processed_keys: Set[ResourceExtentKey] = set()
         for subject in subjects:
             if subject.key in processed_keys:
@@ -266,13 +273,13 @@ class ResourceExtentResolver:
                 continue
 
             if extent is not None:
-                extents.append(extent)
+                extents[subject.key] = extent
 
         return extents
 
 
 class QgisResourceBatchExtentCoordinator:
-    """Collect, combine, and apply extents after a completed batch import."""
+    """Apply source extents to layers and combine extents for the canvas."""
 
     def __init__(
         self,
@@ -284,7 +291,8 @@ class QgisResourceBatchExtentCoordinator:
     ) -> None:
         self._canvas = canvas
         self._project = project or QgsProject.instance()
-        self._subjects: List[ResourceExtentSubject] = []
+        self._canvas_subjects: List[ResourceExtentSubject] = []
+        self._layer_subjects: List[ResourceExtentSubject] = []
         self._resolver = resolver or ResourceExtentResolver(
             (
                 WebMapExtentStrategy(),
@@ -297,20 +305,41 @@ class QgisResourceBatchExtentCoordinator:
         self._canvas_applicator = (
             canvas_applicator or QgisMapCanvasExtentApplicator(canvas)
         )
+        self._layer_applicator = QgisLayerSourceExtentApplicator()
 
     def add(self, subject: ResourceExtentSubject) -> None:
-        """Register one successfully imported semantic resource."""
-        self._subjects.append(subject)
+        """Include a resource in the initial canvas extent."""
+        self._canvas_subjects.append(subject)
+
+    def add_layer_extent(self, subject: ResourceExtentSubject) -> None:
+        """Apply the resource extent to this layer instance."""
+        self._layer_subjects.append(subject)
 
     def apply(self) -> bool:
-        """Combine all available extents and schedule one canvas update."""
+        """Apply layer extents and return whether a canvas update was scheduled."""
         try:
             target_crs = self._target_crs()
+            canvas_subjects = (
+                self._canvas_subjects if target_crs is not None else []
+            )
+            extents = self._resolver.resolve_by_key(
+                canvas_subjects + self._layer_subjects
+            )
+            for subject in self._layer_subjects:
+                extent = extents.get(subject.key)
+                if extent is not None and subject.layer is not None:
+                    self._layer_applicator.apply_referenced_extent(
+                        extent, subject.layer
+                    )
+
             if target_crs is None:
                 return False
 
+            canvas_keys = dict.fromkeys(
+                subject.key for subject in canvas_subjects
+            )
             extent = ExtentCalculator.combine(
-                self._resolver.resolve(self._subjects),
+                [extents[key] for key in canvas_keys if key in extents],
                 target_crs,
             )
             if extent is None:
@@ -323,7 +352,8 @@ class QgisResourceBatchExtentCoordinator:
 
     def clear(self) -> None:
         """Release references held for the completed import operation."""
-        self._subjects.clear()
+        self._canvas_subjects.clear()
+        self._layer_subjects.clear()
 
     def _target_crs(self) -> Optional[QgsCoordinateReferenceSystem]:
         if self._canvas is None:

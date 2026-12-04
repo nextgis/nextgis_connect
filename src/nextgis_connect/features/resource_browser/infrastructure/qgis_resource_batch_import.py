@@ -15,7 +15,17 @@
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
 import urllib.parse
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    Hashable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -42,6 +52,9 @@ from nextgis_connect.features.resource_browser.application.resource_batch_import
 from nextgis_connect.features.resource_browser.domain import (
     ResourceBatchImportResult,
     ResourceBatchImportStatus,
+    ResourceImportMode,
+    ResourceImportRequest,
+    ResourceImportSource,
     ResourceImportWarning,
 )
 from nextgis_connect.features.resource_browser.infrastructure.legacy_resource_adapter import (
@@ -67,6 +80,9 @@ from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batc
 from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batch_style import (
     QgisResourceBatchStyleApplicator,
 )
+from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_import import (
+    TmsResourceLayerImportStrategy,
+)
 from nextgis_connect.features.resource_browser.infrastructure.resource_dependency_analyzer import (
     ResourceDependencyAnalyzer,
 )
@@ -85,6 +101,7 @@ from nextgis_connect.legacy.ngw.core import (
     NGWPostgisLayer,
     NGWRasterLayer,
     NGWRasterMosaic,
+    NGWRasterStyle,
     NGWResource,
     NGWVectorLayer,
     NGWWebMap,
@@ -134,7 +151,8 @@ class QgisResourceBatchImporter(QObject):
     __layers_params: Dict[InsertionId, QgisLayerCreationParameters]
     __layers: Dict[InsertionId, QgsMapLayer]
     __default_styles: Dict[QModelIndex, int]
-    __skipped_resources: Set[InsertionId]
+    __skipped_insertions: Set[Hashable]
+    __skipped_resources: Set[int]
     __insertion_stack: List[InsertionPoint]
     __warnings: List[NgConnectWarning]
     __extent_coordinator: QgisResourceBatchExtentCoordinator
@@ -171,6 +189,7 @@ class QgisResourceBatchImporter(QObject):
         self.__layers = {}
         self.__layers_params = {}
         self.__default_styles = {}
+        self.__skipped_insertions = set()
         self.__skipped_resources = set()
         self.__insertion_stack = []
         self.__insertion_stack.append(insertion_point)
@@ -417,7 +436,7 @@ class QgisResourceBatchImporter(QObject):
         assert isinstance(layer_resource, NGWResource)
 
         if (
-            index in self.__skipped_resources
+            index in self.__skipped_insertions
             or ngw_resource.resource_id in self.__skipped_resources
             or layer_resource.resource_id in self.__skipped_resources
         ):
@@ -460,14 +479,17 @@ class QgisResourceBatchImporter(QObject):
         assert layer_node is not None
         layer_node.setExpanded(not self.__is_mass_adding)
         insertion_point.position += 1
-        self.__extent_coordinator.add(
-            ResourceExtentSubjectFactory.from_layer(layer_resource, layer)
+        extent_subject = ResourceExtentSubjectFactory.from_layer(
+            layer_resource, layer
         )
+        self.__extent_coordinator.add(extent_subject)
+        if isinstance(layer_resource, NGWRasterMosaic):
+            self.__extent_coordinator.add_layer_extent(extent_subject)
 
         return layer_node
 
     def __add_service(self, service_index: QModelIndex) -> None:
-        if service_index in self.__skipped_resources:
+        if service_index in self.__skipped_insertions:
             return
 
         service_resource: Union[
@@ -477,7 +499,7 @@ class QgisResourceBatchImporter(QObject):
         layers = [
             layer
             for layer in service_resource.layers
-            if id(layer) not in self.__skipped_resources
+            if id(layer) not in self.__skipped_insertions
         ]
         if len(layers) == 0:
             return
@@ -617,6 +639,10 @@ class QgisResourceBatchImporter(QObject):
                 webmap, webmap_item
             )
             if self.__skip_after_adding_error(error, context):
+                if isinstance(webmap_item, NGWWebMapLayer):
+                    layer = self.__layers.pop(id(webmap_item), None)
+                    if layer is not None:
+                        self.__project.removeMapLayer(layer.id())
                 return
             raise
 
@@ -644,13 +670,20 @@ class QgisResourceBatchImporter(QObject):
     def __add_webmap_layer(
         self, webmap: NGWWebMap, webmap_layer: NGWWebMapLayer
     ) -> None:
+        """Insert a prepared Web Map layer using its logical source resource.
+
+        :param webmap: Web Map owning the layer reference.
+        :param webmap_layer: Web Map layer to insert.
+        """
+        insertion_id = id(webmap_layer)
         if (
-            webmap_layer.layer_style_id in self.__skipped_resources
+            insertion_id in self.__skipped_insertions
+            or webmap_layer.layer_style_id in self.__skipped_resources
             or webmap_layer.style_parent_id in self.__skipped_resources
         ):
             return
 
-        if id(webmap_layer) not in self.__layers:
+        if insertion_id not in self.__layers:
             message = (
                 f'Layer "{webmap_layer.display_name}" was not added to QGIS'
             )
@@ -660,32 +693,37 @@ class QgisResourceBatchImporter(QObject):
 
         insertion_point = self.__insertion_stack[-1]
 
-        layer = self.__layers[id(webmap_layer)]
+        layer = self.__layers[insertion_id]
         layer.setName(webmap_layer.display_name)
 
+        layer_resource = self.__model.resource(webmap_layer.style_parent_id)
         style_resource = self.__model.resource(webmap_layer.layer_style_id)
+        source_resource = (
+            layer_resource if is_layer(layer_resource) else style_resource
+        )
+        assert isinstance(source_resource, NGWResource)
+
         if is_style(style_resource):
             self.__style_applicator.replace_default(
                 style_resource,
                 layer,
             )  # type: ignore
-            layer_resource_id = webmap_layer.style_parent_id
-            assert layer_resource_id is not None
-        else:
-            layer_resource_id = webmap_layer.layer_style_id
 
-        layer_resource = self.__model.resource(layer_resource_id)
-        if isinstance(layer_resource, NGWAbstractVectorResource):
+        opacity = webmap_layer.opacity
+        if opacity is not None:
+            layer.setOpacity(layer.opacity() * opacity)
+
+        if isinstance(source_resource, NGWAbstractVectorResource):
             assert isinstance(layer, QgsVectorLayer)
             self.__vector_layer_metadata_applicator.apply(
-                layer_resource,
+                source_resource,
                 layer,
             )
 
         self.__set_ngw_layer_properties(
             layer,
             webmap.connection_id,
-            layer_resource_id,
+            source_resource.resource_id,
         )
 
         layer_node = insertion_point.group.insertLayer(
@@ -696,6 +734,10 @@ class QgisResourceBatchImporter(QObject):
         layer_node.setExpanded(
             webmap_layer.legend if webmap_layer.legend is not None else False
         )
+        if isinstance(source_resource, NGWRasterMosaic):
+            self.__extent_coordinator.add_layer_extent(
+                ResourceExtentSubjectFactory.from_layer(source_resource, layer)
+            )
         insertion_point.position += 1
 
     def __add_webmap_basemaps(
@@ -713,7 +755,7 @@ class QgisResourceBatchImporter(QObject):
 
         for i, basemap in enumerate(webmap.basemaps):
             if (
-                id(basemap) in self.__skipped_resources
+                id(basemap) in self.__skipped_insertions
                 or basemap.resource_id in self.__skipped_resources
             ):
                 continue
@@ -939,21 +981,12 @@ class QgisResourceBatchImporter(QObject):
         ):
             return False
 
-        self.__mark_skipped_adding_context(context)
+        if context.insertion_id is not None:
+            self.__skipped_insertions.add(context.insertion_id)
         return True
 
     def __can_skip_adding_error(self) -> bool:
         return self.__is_mass_adding
-
-    def __mark_skipped_adding_context(
-        self,
-        context: ResourceAddingErrorContext,
-    ) -> None:
-        if context.insertion_id is not None:
-            self.__skipped_resources.add(context.insertion_id)
-
-        for resource_id in context.resource_ids:
-            self.__skipped_resources.add(resource_id)
 
     @staticmethod
     def __normalized_resource_ids(
@@ -1006,7 +1039,8 @@ class QgisResourceBatchImporter(QObject):
         self.__layers_params = {
             insertion_id: params
             for insertion_id, params in self.__layers_params.items()
-            if not params.is_empty
+            if insertion_id not in self.__skipped_insertions
+            and not params.is_empty
         }
 
     def __collect_params_for_index_with_error_handling(
@@ -1039,7 +1073,11 @@ class QgisResourceBatchImporter(QObject):
                 )
 
     def __collect_params_for_layer_index(self, index: QModelIndex) -> None:
-        resource: NGWVectorLayer = index.data(QNGWResourceItem.NGWResourceRole)
+        """Collect provider parameters for one layer resource tree item.
+
+        :param index: Source-model index of the layer resource.
+        """
+        resource: NGWResource = index.data(QNGWResourceItem.NGWResourceRole)
         params = self.__collect_params_for_layer_resource(resource)
 
         styles = self.__style_applicator.style_resources(index)
@@ -1058,6 +1096,50 @@ class QgisResourceBatchImporter(QObject):
             self.__adding_error_context_for_resource(resource, index),
         )
 
+    def __collect_params_for_raster_mosaic(
+        self, mosaic: NGWRasterMosaic
+    ) -> LayerParams:
+        """Return TMS parameters for a mosaic and its selected raster style.
+
+        :param mosaic: Mosaic selected for import.
+        :raises NgConnectError: If the mosaic has no raster styles.
+        :raises ResourceImportCancelledError: If style selection is cancelled
+            or produces an invalid result.
+        """
+        styles = tuple(
+            resource
+            for resource in self.__model.children_resources(mosaic.resource_id)
+            if isinstance(resource, NGWRasterStyle)
+        )
+        if len(styles) == 0:
+            raise NgConnectError(
+                "Raster mosaic has no raster style",
+                user_message=self.tr(
+                    "A raster style is required to add this raster mosaic as TMS"
+                ),
+                code=ErrorCode.AddingError,
+            )
+
+        if len(styles) == 1:
+            return self.__collect_params_for_tms_resource(
+                mosaic,
+                styles[0].resource_id,
+            )
+
+        mosaic_index = self.__model.index_from_id(mosaic.resource_id)
+        assert mosaic_index is not None and mosaic_index.isValid()
+        style_id = self.__interaction.select_default_style(
+            self.tr("Select style"),
+            mosaic_index,
+            self.__model,
+        )
+        style = self.__model.resource(style_id)
+        if not isinstance(style, NGWRasterStyle):
+            raise ResourceImportCancelledError
+        return self.__collect_params_for_tms_resource(
+            mosaic, style.resource_id
+        )
+
     def __collect_params_for_style_index(self, index: QModelIndex) -> None:
         resource: NGWVectorLayer = index.parent().data(
             QNGWResourceItem.NGWResourceRole
@@ -1073,6 +1155,13 @@ class QgisResourceBatchImporter(QObject):
     def __collect_params_for_layer_resource(
         self, resource: NGWResource
     ) -> LayerParams:
+        """Return provider parameters for an importable resource.
+
+        :param resource: Resource selected for import.
+        :raises NgConnectError: If the resource has no supported QGIS import.
+        """
+        if isinstance(resource, NGWRasterMosaic):
+            return self.__collect_params_for_raster_mosaic(resource)
         if isinstance(resource, NGWVectorLayer):
             return self.__collect_params_for_detached_layer(resource)
         if isinstance(resource, SERVICE_LAYER_RESOURCE_TYPES):
@@ -1086,6 +1175,34 @@ class QgisResourceBatchImporter(QObject):
             f"Unsupported resource: {resource!r}",
             code=ErrorCode.AddingError,
         )
+
+    def __collect_params_for_tms_resource(
+        self,
+        source_resource: NGWResource,
+        render_resource_id: int,
+    ) -> LayerParams:
+        """Return TMS provider parameters for a logical resource and renderer.
+
+        :param source_resource: Resource represented by the QGIS layer.
+        :param render_resource_id: Server resource ID used to render tiles.
+        """
+        connection = source_resource.connection.connection
+        request = ResourceImportRequest(
+            mode=ResourceImportMode.TMS,
+            source=ResourceImportSource(
+                connection_url=connection.url,
+                connection_id=connection.id,
+                connection_instance_id=connection.domain_uuid,
+                resource_id=source_resource.resource_id,
+                display_name=source_resource.display_name,
+                auth_config_id=connection.auth_config_id,
+            ),
+            render_resource_id=render_resource_id,
+        )
+        definition = TmsResourceLayerImportStrategy().create_definition(
+            request
+        )
+        return definition.uri, definition.name, definition.provider_key
 
     def __collect_params_for_webmap(self, index: QModelIndex) -> None:
         webmap: NGWWebMap = index.data(QNGWResourceItem.NGWResourceRole)
@@ -1118,12 +1235,31 @@ class QgisResourceBatchImporter(QObject):
     def __collect_params_for_webmap_layer(
         self, webmap: NGWWebMap, webmap_layer: NGWWebMapLayer
     ) -> None:
+        """Prepare provider parameters for one layer referenced by a Web Map.
+
+        :param webmap: Web Map owning the layer reference.
+        :param webmap_layer: Web Map layer to import.
+        :raises ResourcePermissionError: If a referenced resource is forbidden.
+        :raises NgConnectError: If the referenced resources are unsupported.
+        """
         self.__raise_if_webmap_layer_forbidden(webmap, webmap_layer)
 
         layer_resource = self.__model.resource(webmap_layer.style_parent_id)
         style_resource = self.__model.resource(webmap_layer.layer_style_id)
 
-        if is_layer(layer_resource):
+        if isinstance(layer_resource, NGWRasterMosaic):
+            if not isinstance(style_resource, NGWRasterStyle):
+                self.__raise_unsupported_webmap_layer_resources(
+                    webmap_layer,
+                    layer_resource,
+                    style_resource,
+                )
+            params = self.__collect_params_for_tms_resource(
+                layer_resource,
+                style_resource.resource_id,
+            )
+
+        elif is_layer(layer_resource):
             assert layer_resource is not None
             params = self.__collect_params_for_layer_resource(layer_resource)
 
@@ -1131,31 +1267,44 @@ class QgisResourceBatchImporter(QObject):
             assert style_resource is not None
             params = self.__collect_params_for_layer_resource(style_resource)
 
-        elif isinstance(layer_resource, NGWRasterMosaic):
-            assert webmap_layer.style_parent_id is not None
-            self.__skipped_resources.add(webmap_layer.style_parent_id)
-            return
-
         else:
-            error = NgConnectError(
-                "Unsupported resources",
-                user_message=self.tr(
-                    'Layer "{}" can\'t be added to the map'
-                ).format(webmap_layer.display_name),
-                detail=self.tr(
-                    "The linked layer or style resource is not available."
-                ),
-                code=ErrorCode.AddingError,
+            self.__raise_unsupported_webmap_layer_resources(
+                webmap_layer,
+                layer_resource,
+                style_resource,
             )
-            error.add_note(f"Style parent: {layer_resource!r}")
-            error.add_note(f"Style: {style_resource!r}")
-            raise error
 
         self.__store_layer_params(
             id(webmap_layer),
             params,
             self.__adding_error_context_for_webmap_layer(webmap, webmap_layer),
         )
+
+    def __raise_unsupported_webmap_layer_resources(
+        self,
+        webmap_layer: NGWWebMapLayer,
+        layer_resource: Optional[NGWResource],
+        style_resource: Optional[NGWResource],
+    ) -> None:
+        """Raise an import error for an unresolved Web Map layer reference.
+
+        :param webmap_layer: Web Map layer with unresolved resources.
+        :param layer_resource: Resource referenced as the style parent.
+        :param style_resource: Resource referenced as the layer style.
+        """
+        error = NgConnectError(
+            "Unsupported resources",
+            user_message=self.tr(
+                'Layer "{}" can\'t be added to the map'
+            ).format(webmap_layer.display_name),
+            detail=self.tr(
+                "The linked layer or style resource is not available."
+            ),
+            code=ErrorCode.AddingError,
+        )
+        error.add_note(f"Style parent: {layer_resource!r}")
+        error.add_note(f"Style: {style_resource!r}")
+        raise error
 
     def __collect_params_for_webmap_group(
         self, webmap: NGWWebMap, webmap_group: NGWWebMapGroup
@@ -1202,11 +1351,11 @@ class QgisResourceBatchImporter(QObject):
 
         self.__check_wfs_service(index)
 
-        if index in self.__skipped_resources:
+        if index in self.__skipped_insertions:
             return
 
         for layer in resource.layers:
-            if id(layer) in self.__skipped_resources:
+            if id(layer) in self.__skipped_insertions:
                 continue
 
             try:
@@ -1333,9 +1482,7 @@ class QgisResourceBatchImporter(QObject):
             )
 
         self.__raise_if_cancelled()
-        QgsProject.instance().addMapLayers(
-            self.__layers.values(), addToLegend=False
-        )
+        self.__project.addMapLayers(self.__layers.values(), addToLegend=False)
 
     def __remove_invalid_layers_after_user_choice(self) -> None:
         for insertion_id, layer in list(self.__layers.items()):
@@ -1407,7 +1554,7 @@ class QgisResourceBatchImporter(QObject):
             return
 
         if has_only_z:
-            self.__skipped_resources.add(index)
+            self.__skipped_insertions.add(index)
             return
 
         for layer in resource.layers:
@@ -1415,4 +1562,4 @@ class QgisResourceBatchImporter(QObject):
                 NGWVectorLayer, self.__model.resource(layer.resource_id)
             )
             if layer_resource.is_geom_with_z():
-                self.__skipped_resources.add(id(layer))
+                self.__skipped_insertions.add(id(layer))

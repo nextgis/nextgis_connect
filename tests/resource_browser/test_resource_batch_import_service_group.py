@@ -34,7 +34,7 @@ from nextgis_connect.legacy.tree_widget.item import QNGWResourceItem
 
 def _create_importer() -> QgisResourceBatchImporter:
     importer = QgisResourceBatchImporter.__new__(QgisResourceBatchImporter)
-    importer._QgisResourceBatchImporter__skipped_resources = set()
+    importer._QgisResourceBatchImporter__skipped_insertions = set()
     importer._QgisResourceBatchImporter__insert_group = mock.Mock()
     importer._QgisResourceBatchImporter__add_service_layer = mock.Mock()
     return importer
@@ -96,7 +96,7 @@ def test_add_service_with_one_available_layer_does_not_create_group() -> None:
     service_resource.layers = [skipped_layer, added_layer]
 
     importer = _create_importer()
-    importer._QgisResourceBatchImporter__skipped_resources = {
+    importer._QgisResourceBatchImporter__skipped_insertions = {
         id(skipped_layer)
     }
     service_index = _create_service_index(service_resource)
@@ -149,6 +149,7 @@ def test_add_webmap_layer_applies_vector_layer_metadata() -> None:
     insertion_point.position = 0
 
     importer = QgisResourceBatchImporter.__new__(QgisResourceBatchImporter)
+    importer._QgisResourceBatchImporter__skipped_insertions = set()
     importer._QgisResourceBatchImporter__skipped_resources = set()
     importer._QgisResourceBatchImporter__layers = {id(webmap_layer): qgs_layer}
     importer._QgisResourceBatchImporter__insertion_stack = [insertion_point]

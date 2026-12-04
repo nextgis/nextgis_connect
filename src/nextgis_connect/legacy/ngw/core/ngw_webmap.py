@@ -152,11 +152,16 @@ class NGWWebMap(NGWResource):
         else:
             legend_value = False
 
+        transparency = layer_item.get("layer_transparency")
+        opacity = layer_item.get("layer_opacity")
+        if opacity is not None:
+            transparency = (1 - opacity) * 100
+
         return NGWWebMapLayer(
             style_id,
             layer_item["display_name"],
             is_visible=layer_item["layer_enabled"],
-            transparency=layer_item.get("layer_transparency"),
+            transparency=transparency,
             legend=legend_value,
             style_parent_id=layer_id,
             draw_order_position=layer_item.get("draw_order_position"),
@@ -340,6 +345,12 @@ class NGWWebMapLayer(NGWWebMapItem):
         self.legend = legend
         self.style_parent_id = style_parent_id
         self.draw_order_position = draw_order_position
+
+    @property
+    def opacity(self) -> Optional[float]:
+        if self.transparency is None:
+            return None
+        return 1 - self.transparency / 100
 
     def __repr__(self) -> str:
         class_name = self.__class__.__name__
