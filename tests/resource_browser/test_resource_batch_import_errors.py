@@ -232,6 +232,7 @@ def test_webmap_enables_basemap_group_and_applies_opacity(
     insertion_point.position = 0
 
     importer = QgisResourceBatchImporter.__new__(QgisResourceBatchImporter)
+    importer._QgisResourceBatchImporter__skipped_insertions = set()
     importer._QgisResourceBatchImporter__skipped_resources = set()
     importer._QgisResourceBatchImporter__layers = {id(basemap): basemap_layer}
     importer._QgisResourceBatchImporter__insertion_stack = [insertion_point]
@@ -438,8 +439,8 @@ def test_batch_adding_error_dialog_can_skip_and_apply_to_all(
     assert is_skipped is True
     interaction = importer._QgisResourceBatchImporter__interaction
     assert interaction.applies_to_future_errors is True
-    assert 123 in importer._QgisResourceBatchImporter__skipped_resources
-    assert 164 in importer._QgisResourceBatchImporter__skipped_resources
+    assert 123 in importer._QgisResourceBatchImporter__skipped_insertions
+    assert 164 not in importer._QgisResourceBatchImporter__skipped_resources
     assert len(_FakeMessageBox.instances) == 1
     assert "Restricted roads" in _FakeMessageBox.instances[0].text
     assert _FakeMessageBox.instances[0].checkbox.text == "Apply to all"
@@ -469,8 +470,8 @@ def test_batch_adding_error_dialog_can_skip_and_apply_to_all(
     )
 
     assert is_second_skipped is True
-    assert 124 in importer._QgisResourceBatchImporter__skipped_resources
-    assert 165 in importer._QgisResourceBatchImporter__skipped_resources
+    assert 124 in importer._QgisResourceBatchImporter__skipped_insertions
+    assert 165 not in importer._QgisResourceBatchImporter__skipped_resources
     assert len(_FakeMessageBox.instances) == 1
 
 

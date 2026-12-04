@@ -26,7 +26,7 @@ class ResourceImportCancelledError(Exception):
 
 @dataclass(frozen=True)
 class ResourceAddingErrorContext:
-    """Describe a resource that failed during a batch import."""
+    """Identify a failed insertion and its related resources for diagnostics."""
 
     display_name: str
     insertion_id: Optional[Hashable] = None

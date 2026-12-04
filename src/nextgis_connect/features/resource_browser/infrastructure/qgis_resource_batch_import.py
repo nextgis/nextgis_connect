@@ -15,7 +15,17 @@
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
 import urllib.parse
-from typing import TYPE_CHECKING, Dict, List, Optional, Set, Tuple, Union, cast
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    Hashable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Union,
+    cast,
+)
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
@@ -141,7 +151,8 @@ class QgisResourceBatchImporter(QObject):
     __layers_params: Dict[InsertionId, QgisLayerCreationParameters]
     __layers: Dict[InsertionId, QgsMapLayer]
     __default_styles: Dict[QModelIndex, int]
-    __skipped_resources: Set[InsertionId]
+    __skipped_insertions: Set[Hashable]
+    __skipped_resources: Set[int]
     __insertion_stack: List[InsertionPoint]
     __warnings: List[NgConnectWarning]
     __extent_coordinator: QgisResourceBatchExtentCoordinator
@@ -178,6 +189,7 @@ class QgisResourceBatchImporter(QObject):
         self.__layers = {}
         self.__layers_params = {}
         self.__default_styles = {}
+        self.__skipped_insertions = set()
         self.__skipped_resources = set()
         self.__insertion_stack = []
         self.__insertion_stack.append(insertion_point)
@@ -424,7 +436,7 @@ class QgisResourceBatchImporter(QObject):
         assert isinstance(layer_resource, NGWResource)
 
         if (
-            index in self.__skipped_resources
+            index in self.__skipped_insertions
             or ngw_resource.resource_id in self.__skipped_resources
             or layer_resource.resource_id in self.__skipped_resources
         ):
@@ -467,14 +479,17 @@ class QgisResourceBatchImporter(QObject):
         assert layer_node is not None
         layer_node.setExpanded(not self.__is_mass_adding)
         insertion_point.position += 1
-        self.__extent_coordinator.add(
-            ResourceExtentSubjectFactory.from_layer(layer_resource, layer)
+        extent_subject = ResourceExtentSubjectFactory.from_layer(
+            layer_resource, layer
         )
+        self.__extent_coordinator.add(extent_subject)
+        if isinstance(layer_resource, NGWRasterMosaic):
+            self.__extent_coordinator.add_layer_extent(extent_subject)
 
         return layer_node
 
     def __add_service(self, service_index: QModelIndex) -> None:
-        if service_index in self.__skipped_resources:
+        if service_index in self.__skipped_insertions:
             return
 
         service_resource: Union[
@@ -484,7 +499,7 @@ class QgisResourceBatchImporter(QObject):
         layers = [
             layer
             for layer in service_resource.layers
-            if id(layer) not in self.__skipped_resources
+            if id(layer) not in self.__skipped_insertions
         ]
         if len(layers) == 0:
             return
@@ -624,6 +639,10 @@ class QgisResourceBatchImporter(QObject):
                 webmap, webmap_item
             )
             if self.__skip_after_adding_error(error, context):
+                if isinstance(webmap_item, NGWWebMapLayer):
+                    layer = self.__layers.pop(id(webmap_item), None)
+                    if layer is not None:
+                        self.__project.removeMapLayer(layer.id())
                 return
             raise
 
@@ -656,13 +675,15 @@ class QgisResourceBatchImporter(QObject):
         :param webmap: Web Map owning the layer reference.
         :param webmap_layer: Web Map layer to insert.
         """
+        insertion_id = id(webmap_layer)
         if (
-            webmap_layer.layer_style_id in self.__skipped_resources
+            insertion_id in self.__skipped_insertions
+            or webmap_layer.layer_style_id in self.__skipped_resources
             or webmap_layer.style_parent_id in self.__skipped_resources
         ):
             return
 
-        if id(webmap_layer) not in self.__layers:
+        if insertion_id not in self.__layers:
             message = (
                 f'Layer "{webmap_layer.display_name}" was not added to QGIS'
             )
@@ -672,7 +693,7 @@ class QgisResourceBatchImporter(QObject):
 
         insertion_point = self.__insertion_stack[-1]
 
-        layer = self.__layers[id(webmap_layer)]
+        layer = self.__layers[insertion_id]
         layer.setName(webmap_layer.display_name)
 
         layer_resource = self.__model.resource(webmap_layer.style_parent_id)
@@ -709,6 +730,10 @@ class QgisResourceBatchImporter(QObject):
         layer_node.setExpanded(
             webmap_layer.legend if webmap_layer.legend is not None else False
         )
+        if isinstance(source_resource, NGWRasterMosaic):
+            self.__extent_coordinator.add_layer_extent(
+                ResourceExtentSubjectFactory.from_layer(source_resource, layer)
+            )
         insertion_point.position += 1
 
     def __add_webmap_basemaps(
@@ -726,7 +751,7 @@ class QgisResourceBatchImporter(QObject):
 
         for i, basemap in enumerate(webmap.basemaps):
             if (
-                id(basemap) in self.__skipped_resources
+                id(basemap) in self.__skipped_insertions
                 or basemap.resource_id in self.__skipped_resources
             ):
                 continue
@@ -952,21 +977,12 @@ class QgisResourceBatchImporter(QObject):
         ):
             return False
 
-        self.__mark_skipped_adding_context(context)
+        if context.insertion_id is not None:
+            self.__skipped_insertions.add(context.insertion_id)
         return True
 
     def __can_skip_adding_error(self) -> bool:
         return self.__is_mass_adding
-
-    def __mark_skipped_adding_context(
-        self,
-        context: ResourceAddingErrorContext,
-    ) -> None:
-        if context.insertion_id is not None:
-            self.__skipped_resources.add(context.insertion_id)
-
-        for resource_id in context.resource_ids:
-            self.__skipped_resources.add(resource_id)
 
     @staticmethod
     def __normalized_resource_ids(
@@ -1019,7 +1035,8 @@ class QgisResourceBatchImporter(QObject):
         self.__layers_params = {
             insertion_id: params
             for insertion_id, params in self.__layers_params.items()
-            if not params.is_empty
+            if insertion_id not in self.__skipped_insertions
+            and not params.is_empty
         }
 
     def __collect_params_for_index_with_error_handling(
@@ -1330,11 +1347,11 @@ class QgisResourceBatchImporter(QObject):
 
         self.__check_wfs_service(index)
 
-        if index in self.__skipped_resources:
+        if index in self.__skipped_insertions:
             return
 
         for layer in resource.layers:
-            if id(layer) in self.__skipped_resources:
+            if id(layer) in self.__skipped_insertions:
                 continue
 
             try:
@@ -1461,9 +1478,7 @@ class QgisResourceBatchImporter(QObject):
             )
 
         self.__raise_if_cancelled()
-        QgsProject.instance().addMapLayers(
-            self.__layers.values(), addToLegend=False
-        )
+        self.__project.addMapLayers(self.__layers.values(), addToLegend=False)
 
     def __remove_invalid_layers_after_user_choice(self) -> None:
         for insertion_id, layer in list(self.__layers.items()):
@@ -1535,7 +1550,7 @@ class QgisResourceBatchImporter(QObject):
             return
 
         if has_only_z:
-            self.__skipped_resources.add(index)
+            self.__skipped_insertions.add(index)
             return
 
         for layer in resource.layers:
@@ -1543,4 +1558,4 @@ class QgisResourceBatchImporter(QObject):
                 NGWVectorLayer, self.__model.resource(layer.resource_id)
             )
             if layer_resource.is_geom_with_z():
-                self.__skipped_resources.add(id(layer))
+                self.__skipped_insertions.add(id(layer))
