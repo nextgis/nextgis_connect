@@ -709,6 +709,10 @@ class QgisResourceBatchImporter(QObject):
                 layer,
             )  # type: ignore
 
+        opacity = webmap_layer.opacity
+        if opacity is not None:
+            layer.setOpacity(layer.opacity() * opacity)
+
         if isinstance(source_resource, NGWAbstractVectorResource):
             assert isinstance(layer, QgsVectorLayer)
             self.__vector_layer_metadata_applicator.apply(
