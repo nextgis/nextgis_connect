@@ -133,7 +133,6 @@ class NGWWebMap(NGWResource):
             WebMapBaseMap(**basemap)
             for basemap in basemap_webmap.get("basemaps", [])
         ]
-        self.__basemaps.sort(reverse=True)
 
         self.__used_tree_resources.extend(
             basemap.resource_id for basemap in self.__basemaps

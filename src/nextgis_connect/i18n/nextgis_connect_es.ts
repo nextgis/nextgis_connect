@@ -4191,6 +4191,14 @@ Are you sure you want to continue?</source>
 <context>
     <name>QGISResourceJob</name>
     <message>
+        <source>Basemap &quot;{}&quot; needs an HTTP or HTTPS style URL without embedded credentials.</source>
+        <translation>El mapa base «{}» necesita una URL de estilo HTTP o HTTPS sin credenciales incluidas.</translation>
+    </message>
+    <message>
+        <source>Cannot publish basemap &quot;{}&quot;: this NextGIS Web version does not support vector tile basemaps.</source>
+        <translation>No se puede publicar el mapa base «{}»: esta versión de NextGIS Web no admite mapas base de teselas vectoriales.</translation>
+    </message>
+    <message>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="445"/>
         <source>create WMS connection</source>
         <translation>crear conexión WMS</translation>
@@ -4385,6 +4393,10 @@ NextGIS Web: {ngw_version}</translation>
 </context>
 <context>
     <name>QgisResourceBatchImporter</name>
+    <message>
+        <source>The style for basemap &quot;{}&quot; defines multiple vector tile sources. Only the first source was added: &quot;{}&quot;.</source>
+        <translation>El estilo del mapa base «{}» define varias fuentes de teselas vectoriales. Solo se ha añadido la primera: «{}».</translation>
+    </message>
     <message>
         <location filename="../features/resource_browser/infrastructure/qgis_resource_batch_import.py" line="306"/>
         <source>Resources can&apos;t be added to the map</source>
@@ -5778,6 +5790,33 @@ Para solucionarlo, cambie el tipo de geometría de su(s) capa(s) y vuelva a crea
         <location filename="../plugin/plugin_container.py" line="405"/>
         <source>About plugin...</source>
         <translation type="obsolete">Acerca del plugin...</translation>
+    </message>
+</context>
+<context>
+    <name>QgisVectorBasemap</name>
+    <message>
+        <source>This QGIS build does not support vector tiles.</source>
+        <translation>Esta compilación de QGIS no admite teselas vectoriales.</translation>
+    </message>
+    <message>
+        <source>The vector tile zoom ranges do not overlap.</source>
+        <translation>Los intervalos de zoom de las teselas vectoriales no se solapan.</translation>
+    </message>
+    <message>
+        <source>Could not load the vector tile style or find its tile sources.</source>
+        <translation>No se pudo cargar el estilo de las teselas vectoriales o encontrar sus fuentes.</translation>
+    </message>
+    <message>
+        <source>The style contains no vector tile sources.</source>
+        <translation>El estilo no contiene fuentes de teselas vectoriales.</translation>
+    </message>
+    <message>
+        <source>Vector tile source &quot;{}&quot; has no tile URL.</source>
+        <translation>La fuente de teselas vectoriales «{}» no tiene una URL de teselas.</translation>
+    </message>
+    <message>
+        <source>The vector tile style or TileJSON is not a JSON object.</source>
+        <translation>El estilo de teselas vectoriales o el TileJSON no es un objeto JSON.</translation>
     </message>
 </context>
 </TS>

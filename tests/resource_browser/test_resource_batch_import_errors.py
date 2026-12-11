@@ -18,7 +18,7 @@ from typing import ClassVar, List, Optional
 from unittest import mock
 
 import pytest
-from qgis.core import QgsProject
+from qgis.core import QgsLayerTreeGroup, QgsProject, QgsVectorLayer
 from qgis.PyQt.QtCore import QObject
 from qgis.PyQt.QtGui import (
     QColor,
@@ -247,6 +247,50 @@ def test_webmap_enables_basemap_group_and_applies_opacity(
 
     basemap_layer.setOpacity.assert_called_once_with(0.4)
     basemaps_group.setItemVisibilityChecked.assert_called_once_with(True)
+
+
+def test_webmap_keeps_active_basemap_selected_after_skipping_previous_one(
+    qgis_app, monkeypatch
+) -> None:
+    del qgis_app
+    webmap = _webmap()
+    webmap._json["basemap_webmap"] = {
+        "basemaps": [
+            {"resource_id": 300, "display_name": "Skipped", "enabled": False},
+            {"resource_id": 100, "display_name": "Active", "enabled": True},
+            {"resource_id": 200, "display_name": "Inactive", "enabled": False},
+        ],
+    }
+    active_layer = QgsVectorLayer("Point", "Active", "memory")
+    inactive_layer = QgsVectorLayer("Point", "Inactive", "memory")
+    layers_by_id = {100: active_layer, 200: inactive_layer}
+    basemaps_group = QgsLayerTreeGroup("Basemaps")
+    importer = QgisResourceBatchImporter.__new__(QgisResourceBatchImporter)
+    importer._QgisResourceBatchImporter__skipped_resources = {300}
+    importer._QgisResourceBatchImporter__layers = {
+        id(basemap): layers_by_id[basemap.resource_id]
+        for basemap in webmap.basemaps
+        if basemap.resource_id in layers_by_id
+    }
+    importer._QgisResourceBatchImporter__insertion_stack = [
+        mock.Mock(group=basemaps_group, position=0)
+    ]
+    importer._QgisResourceBatchImporter__insert_group = mock.Mock(
+        return_value=basemaps_group
+    )
+    importer._QgisResourceBatchImporter__set_ngw_layer_properties = mock.Mock()
+    monkeypatch.setattr(
+        QgisResourceBatchImporter, "tr", lambda self, text: text
+    )
+
+    importer._QgisResourceBatchImporter__add_webmap_basemaps(webmap)
+
+    children = basemaps_group.children()
+    assert [child.name() for child in children] == ["Active", "Inactive"]
+    assert [child.itemVisibilityChecked() for child in children] == [
+        True,
+        False,
+    ]
 
 
 def test_webmap_permission_error_names_inaccessible_layer(qgis_app) -> None:

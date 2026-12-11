@@ -90,6 +90,7 @@ from qgis.PyQt.QtXml import QDomDocument
 from nextgis_connect.features.resource_browser.domain import (
     LayerKind,
     QgisSelectionKind,
+    ResourceBatchImportResult,
     ResourceImportExtent,
     ResourceImportMode,
     ResourceImportRequest,
@@ -171,6 +172,7 @@ from nextgis_connect.legacy.ngw.core.ngw_webmap import (
     NGWWebMapLayer,
 )
 from nextgis_connect.legacy.ngw.qgis.ngw_resource_model_4qgis import (
+    LayerUploadStatus,
     QGISResourceJob,
 )
 from nextgis_connect.legacy.ngw.qgis.qgis_ngw_connection import (
@@ -2523,7 +2525,9 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             current_layer_kind=current_layer_kind,
             qgis_selection_kind=qgis_selection_kind,
             is_developer_mode=NgConnectSettings().is_developer_mode,
-            has_qgis_selection=self.__has_uploadable_qgis_nodes(qgis_nodes),
+            has_qgis_selection=self.__has_uploadable_qgis_nodes(
+                qgis_nodes, include_rejected_layers=True
+            ),
             has_project_layers=self.__has_uploadable_project_layers(project),
             can_update_style=can_update_style,
             can_add_style=can_add_style,
@@ -2579,11 +2583,25 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
     def __has_uploadable_qgis_nodes(
         self,
         qgis_nodes: List[QgsLayerTreeNode],
+        *,
+        include_rejected_layers: bool = False,
     ) -> bool:
+        """Check whether the nodes can be sent to the uploader.
+
+        :param qgis_nodes: Nodes to inspect recursively.
+        :param include_rejected_layers: Whether to allow an explicit
+            upload attempt so the uploader can explain why a source is rejected.
+        :return: Whether any of the nodes meets the criteria.
+        """
         for qgis_node in qgis_nodes:
             if isinstance(qgis_node, QgsLayerTreeLayer):
-                qgis_layer = qgis_node.layer()
-                if self.__is_uploadable_qgis_layer(qgis_layer):
+                layer = qgis_node.layer()
+                if layer is None:
+                    continue
+                status = QGISResourceJob.check_layer_upload(layer)
+                if status is LayerUploadStatus.READY or (
+                    include_rejected_layers and status.has_rejection_reason
+                ):
                     return True
                 continue
 
@@ -2591,23 +2609,13 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             if not callable(children):
                 continue
 
-            if self.__has_uploadable_qgis_nodes(children()):
+            if self.__has_uploadable_qgis_nodes(
+                children(),
+                include_rejected_layers=include_rejected_layers,
+            ):
                 return True
 
         return False
-
-    def __is_uploadable_qgis_layer(
-        self,
-        qgis_layer: Optional[QgsMapLayer],
-    ) -> bool:
-        if qgis_layer is None:
-            return False
-
-        resource_job = QGISResourceJob()
-        return (
-            resource_job.isSuitableLayer(qgis_layer)
-            == resource_job.SUITABLE_LAYER
-        )
 
     @pyqtSlot(QPoint)
     def __show_resource_context_menu(self, qpoint: QPoint) -> None:
@@ -3609,6 +3617,23 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
                 QItemSelectionModel.SelectionFlag.NoUpdate,
             )
 
+    def __show_batch_import_result(
+        self, result: ResourceBatchImportResult
+    ) -> None:
+        """Select imported layers and display warnings for a successful batch.
+
+        :param result: Outcome of the batch import.
+        :return: None.
+        """
+        if not result.is_success:
+            return
+        self.__select_qgis_layers(result.added_layer_ids)
+        notifier = NgConnectInterface.instance().notifier
+        for warning in result.warnings:
+            notifier.display_message(
+                warning.message, level=Qgis.MessageLevel.Warning
+            )
+
     def __create_resource_batch_importer(
         self,
         indices: List[QModelIndex],
@@ -3742,9 +3767,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         QApplication.processEvents()
 
         try:
-            result = importer.execute()
-            if result.is_success:
-                self.__select_qgis_layers(result.added_layer_ids)
+            self.__show_batch_import_result(importer.execute())
         finally:
             self.unblock_gui()
             self.resources_tree_view.removeBlockedJob(
@@ -5720,9 +5743,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         QApplication.processEvents()
 
         try:
-            result = importer.execute()
-            if result.is_success:
-                self.__select_qgis_layers(result.added_layer_ids)
+            self.__show_batch_import_result(importer.execute())
         finally:
             self.unblock_gui()
             self.resources_tree_view.removeBlockedJob(

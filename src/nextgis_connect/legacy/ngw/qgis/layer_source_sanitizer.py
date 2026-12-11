@@ -531,7 +531,7 @@ class QgisLayerSourceSanitizer:
         safe_query = [
             (name, value)
             for name, value in query_parameters
-            if not self._is_sensitive_query_parameter(name)
+            if not self.is_sensitive_query_parameter(name)
         ]
         query = urllib.parse.urlencode(
             safe_query,
@@ -543,7 +543,12 @@ class QgisLayerSourceSanitizer:
         )
 
     @staticmethod
-    def _is_sensitive_query_parameter(name: str) -> bool:
+    def is_sensitive_query_parameter(name: str) -> bool:
+        """Check whether a URL query parameter name indicates a credential.
+
+        :param name: Name of the query parameter.
+        :return: Whether the parameter is likely to carry credentials.
+        """
         normalized_name = re.sub(r"[^a-z0-9]", "", name.lower())
         if normalized_name in {
             "apikey",

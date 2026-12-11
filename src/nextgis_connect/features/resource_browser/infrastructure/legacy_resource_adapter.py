@@ -43,7 +43,6 @@ from nextgis_connect.legacy.tree_widget.item import QNGWResourceItem
 TMS_LAYER_RESOURCE_TYPES = (
     NGWTmsLayer,
     NGWTmsConnection,
-    NGWBaseMap,
     NGWTileset,
 )
 SERVICE_LAYER_RESOURCE_TYPES = (NGWPostgisLayer, NGWWmsLayer, NGWWfsLayer)
@@ -79,7 +78,12 @@ def is_layer(
         resource = resource_from_index(resource)
     return isinstance(
         resource,
-        (NGWVectorLayer, *VECTOR_RESOURCE_TYPES, *RASTER_RESOURCE_TYPES),
+        (
+            NGWBaseMap,
+            NGWVectorLayer,
+            *VECTOR_RESOURCE_TYPES,
+            *RASTER_RESOURCE_TYPES,
+        ),
     )
 
 

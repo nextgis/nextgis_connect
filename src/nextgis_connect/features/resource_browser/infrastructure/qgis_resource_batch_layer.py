@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Mapping, Optional, Tuple, Union
 
 from qgis.core import (
@@ -28,6 +28,9 @@ from qgis.core import (
 )
 from qgis.PyQt.QtCore import QEventLoop, QModelIndex
 
+from nextgis_connect.features.resource_browser.infrastructure.qgis_vector_basemap import (
+    create_vector_basemap,
+)
 from nextgis_connect.legacy.detached_editing.utils import is_ngw_container
 from nextgis_connect.platform.logging import logger
 from nextgis_connect.platform.tasks import NgConnectTask
@@ -37,7 +40,7 @@ BatchLayerId = Union[QModelIndex, int]
 
 @dataclass(frozen=True)
 class QgisLayerCreationParameters:
-    """Store provider arguments required to construct one QGIS layer."""
+    """Store the arguments for a layer with a ready provider URI."""
 
     uri: str
     name: str
@@ -51,6 +54,30 @@ class QgisLayerCreationParameters:
         return self.uri, self.name, self.provider_key
 
 
+@dataclass(frozen=True)
+class VectorBasemapCreationParameters:
+    """Describe a basemap whose tile sources must be resolved from its style."""
+
+    style_url: str
+    name: str
+    z_min: Optional[int]
+    z_max: Optional[int]
+
+
+BatchLayerCreationParameters = Union[
+    QgisLayerCreationParameters, VectorBasemapCreationParameters
+]
+
+
+@dataclass
+class QgisBatchLayerResult:
+    """Keep the created layers and per-layer diagnostics for the importer."""
+
+    layers: Dict[BatchLayerId, QgsMapLayer] = field(default_factory=dict)
+    errors: Dict[BatchLayerId, Exception] = field(default_factory=dict)
+    partial_basemaps: Dict[BatchLayerId, str] = field(default_factory=dict)
+
+
 class QgisLayerCreatorTask(NgConnectTask):
     """Construct QGIS layers away from the GUI thread."""
 
@@ -58,17 +85,22 @@ class QgisLayerCreatorTask(NgConnectTask):
 
     def __init__(
         self,
-        parameters: Mapping[BatchLayerId, QgisLayerCreationParameters],
+        parameters: Mapping[BatchLayerId, BatchLayerCreationParameters],
     ) -> None:
         super().__init__(QgsTask.Flag.CanCancel)
         self._parameters = dict(parameters)
-        self._layers: Dict[BatchLayerId, QgsMapLayer] = {}
+        self.result = QgisBatchLayerResult()
 
     @property
     def layers(self) -> Dict[BatchLayerId, QgsMapLayer]:
-        return self._layers
+        return self.result.layers
 
     def run(self) -> bool:
+        """Create layers in the worker thread and transfer them to the GUI thread.
+
+        :return: ``False`` if the batch was cancelled, otherwise ``True``.
+            Individual creation errors are stored in the result.
+        """
         super().run()
         main_thread = QgsApplication.instance().thread()
         count = len(self._parameters)
@@ -80,12 +112,20 @@ class QgisLayerCreatorTask(NgConnectTask):
                 return False
 
             counter = f"[{i + 1}/{count}] " if count > 1 else ""
+            provider_key = (
+                parameters.provider_key
+                if isinstance(parameters, QgisLayerCreationParameters)
+                else "vectortile"
+            )
             logger.debug(
-                f"{counter}Creating {parameters.provider_key} layer "
-                f'"{parameters.name}"'
+                f'{counter}Creating {provider_key} layer "{parameters.name}"'
             )
 
-            if parameters.provider_key.lower() in self._VECTOR_PROVIDERS:
+            if isinstance(parameters, VectorBasemapCreationParameters):
+                layer = self._create_vector_basemap(insertion_id, parameters)
+                if layer is None:
+                    continue
+            elif parameters.provider_key.lower() in self._VECTOR_PROVIDERS:
                 layer = QgsVectorLayer(*parameters.as_arguments())
             else:
                 layer = QgsRasterLayer(*parameters.as_arguments())
@@ -94,7 +134,7 @@ class QgisLayerCreatorTask(NgConnectTask):
             layer.moveToThread(main_thread)
             if self.isCanceled():
                 # Keep ownership until the GUI thread clears the result.
-                self._layers[insertion_id] = layer
+                self.layers[insertion_id] = layer
                 return False
 
             if not layer.isValid():
@@ -103,10 +143,39 @@ class QgisLayerCreatorTask(NgConnectTask):
                     f'Layer "{parameters.name}" is not valid: {error}'
                 )
 
-            self._fix_crs(layer)
-            self._layers[insertion_id] = layer
+            if isinstance(parameters, QgisLayerCreationParameters):
+                self._fix_crs(layer)
+            self.layers[insertion_id] = layer
 
         return True
+
+    def _create_vector_basemap(
+        self,
+        insertion_id: BatchLayerId,
+        parameters: VectorBasemapCreationParameters,
+    ) -> Optional[QgsMapLayer]:
+        """Create a vector basemap and record its import diagnostics.
+
+        :param insertion_id: Key used to link the layer to its import context.
+        :param parameters: Basemap name, style URL and optional zoom limits.
+        :return: The created layer, or ``None`` if creation failed.
+        """
+        try:
+            layer, first_source = create_vector_basemap(
+                parameters.name,
+                parameters.style_url,
+                parameters.z_min,
+                parameters.z_max,
+            )
+        except Exception as error:
+            # Do not keep a partially created worker-thread layer alive
+            # through the traceback after the task finishes.
+            self.result.errors[insertion_id] = error.with_traceback(None)
+            return None
+
+        if first_source is not None:
+            self.result.partial_basemaps[insertion_id] = first_source
+        return layer
 
     @staticmethod
     def _fix_crs(layer: QgsMapLayer) -> None:
@@ -150,8 +219,8 @@ class QgisBatchLayerFactory:
 
     def create(
         self,
-        parameters: Mapping[BatchLayerId, QgisLayerCreationParameters],
-    ) -> Dict[BatchLayerId, QgsMapLayer]:
+        parameters: Mapping[BatchLayerId, BatchLayerCreationParameters],
+    ) -> QgisBatchLayerResult:
         task = QgisLayerCreatorTask(parameters)
         self._active_task = task
         event_loop = QEventLoop()
@@ -162,6 +231,7 @@ class QgisBatchLayerFactory:
         try:
             if task.isCanceled():
                 task.layers.clear()
-            return task.layers
+                return QgisBatchLayerResult()
+            return task.result
         finally:
             self._active_task = None

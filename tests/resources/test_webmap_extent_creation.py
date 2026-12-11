@@ -17,7 +17,14 @@
 from unittest import mock
 
 import pytest
-from qgis.core import QgsCoordinateReferenceSystem, QgsProject, QgsRectangle
+from qgis import core as qgis_core
+from qgis.core import (
+    QgsCoordinateReferenceSystem,
+    QgsDataSourceUri,
+    QgsLayerTreeLayer,
+    QgsProject,
+    QgsRectangle,
+)
 from qgis.PyQt.QtGui import QColor
 
 from nextgis_connect.legacy.ngw.core import NGWVectorLayer, NGWWebMap
@@ -32,10 +39,12 @@ from nextgis_connect.legacy.ngw.core.ngw_webmap import (
 from nextgis_connect.legacy.ngw.qgis.ngw_resource_model_4qgis import (
     MapForLayerCreater,
     QGISProjectUploader,
+    QGISResourcesUploader,
 )
 from nextgis_connect.legacy.ngw.qt.qt_ngw_resource_model_job import (
     NGWCreateMapForStyle,
 )
+from nextgis_connect.platform.qgis.compat import is_mvt_supported
 
 QUADRANT_EXTENTS = [
     pytest.param((10, 20, 30, 40), id="north-east"),
@@ -424,6 +433,108 @@ def test_create_in_group_preserves_basemap_settings(qgis_app) -> None:
         ],
         "background_color": "1a2b3c",
     }
+
+
+@pytest.mark.parametrize(
+    "create_webmap", [False, True], ids=["selected", "project"]
+)
+def test_vector_basemap_upload_uses_original_style(
+    qgis_app, create_webmap: bool
+) -> None:
+    if not is_mvt_supported():
+        pytest.skip("QGIS vector tile support is unavailable")
+
+    style_url = "https://example.test/gray/style.json"
+    uri = QgsDataSourceUri()
+    uri.setParam("type", "xyz")
+    uri.setParam("url", "https://example.test/osm/{z}/{x}/{y}")
+    uri.setParam("styleUrl", style_url)
+    uri.setParam("zmin", "0")
+    uri.setParam("zmax", "14")
+    uri.setAuthConfigId("abc1234")
+    layer = qgis_core.QgsVectorTileLayer(
+        bytes(uri.encodedUri()).decode("utf-8"), "Graybeard"
+    )
+    layer.setOpacity(0.6)
+    nodes = [QgsLayerTreeLayer(layer)]
+
+    group = mock.Mock()
+    group.resource_id = 1
+    group.get_children.return_value = []
+    group.get_api_collection_url.return_value = "/api/resource/"
+    connection = group.res_factory.connection
+    connection.has_support_for_feature.return_value = True
+    connection.post.side_effect = [{}, {"id": 42}, {"id": 43}]
+    basemap_resource = {
+        "id": 42,
+        "cls": "basemap_layer",
+        "display_name": "Graybeard",
+        "description": None,
+        "parent": {"id": 1},
+        "owner_user": None,
+        "children": False,
+        "interfaces": [],
+    }
+    connection.get.side_effect = [
+        {"resource": basemap_resource, "basemap_layer": {"url": style_url}},
+        _webmap_resource_json(43),
+    ]
+
+    iface = mock.Mock()
+    if create_webmap:
+        canvas = iface.mapCanvas.return_value
+        canvas.extent.return_value = QgsRectangle(10, 48, 15, 54)
+        canvas.canvasColor.return_value = QColor("#ffffff")
+        canvas.mapSettings.return_value.destinationCrs.return_value = (
+            QgsCoordinateReferenceSystem.fromEpsgId(4326)
+        )
+        uploader = QGISProjectUploader("Group", group, iface, None)
+        uploader.qgs_layer_tree_nodes = nodes
+        with mock.patch.object(
+            ResourceCreator, "create_group", return_value=group
+        ):
+            uploader._do()
+    else:
+        uploader = QGISResourcesUploader(nodes, group, iface)
+        uploader._do()
+
+    quota = {"basemap_layer": 1}
+    if create_webmap:
+        quota["webmap"] = 1
+    assert connection.post.call_args_list[0] == mock.call(
+        "/api/component/resource/check_quota",
+        quota,
+        feedback=uploader._feedback,
+    )
+    assert connection.post.call_args_list[1] == mock.call(
+        "/api/resource/",
+        params={
+            "resource": {
+                "cls": "basemap_layer",
+                "display_name": "Graybeard",
+                "parent": {"id": 1},
+            },
+            "basemap_layer": {
+                "type": "vector_tiles",
+                "url": style_url,
+                "epsg": 3857,
+                "z_min": 0,
+                "z_max": 14,
+            },
+        },
+    )
+    assert connection.post.call_count == (3 if create_webmap else 2)
+    if create_webmap:
+        webmap = connection.post.call_args.kwargs["params"]
+        assert webmap["webmap"]["root_item"]["children"] == []
+        assert webmap["basemap_webmap"]["basemaps"] == [
+            {
+                "resource_id": 42,
+                "display_name": "Graybeard",
+                "enabled": True,
+                "opacity": 0.6,
+            }
+        ]
 
 
 def test_create_in_group_does_not_normalize_projected_values(qgis_app) -> None:

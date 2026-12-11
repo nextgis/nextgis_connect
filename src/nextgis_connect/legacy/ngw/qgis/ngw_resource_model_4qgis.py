@@ -18,6 +18,7 @@ import os
 import tempfile
 from collections import Counter
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, cast
 from urllib.parse import parse_qsl
@@ -58,6 +59,9 @@ from nextgis_connect.legacy.ngw.core.ngw_webmap import (
 from nextgis_connect.legacy.ngw.core.ngw_wms_connection import NGWWmsConnection
 from nextgis_connect.legacy.ngw.core.ngw_wms_layer import NGWWmsLayer
 from nextgis_connect.legacy.ngw.core.ngw_wms_service import NGWWmsService
+from nextgis_connect.legacy.ngw.qgis.layer_source_sanitizer import (
+    QgisLayerSourceSanitizer,
+)
 from nextgis_connect.legacy.ngw.qgis.qgis_ngw_connection import (
     NgwServerFeature,
     QgsNgwConnection,
@@ -96,6 +100,7 @@ from qgis.core import (
     QgsApplication,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsDataSourceUri,
     QgsFeature,
     QgsFeatureRequest,
     QgsFeedback,
@@ -230,6 +235,26 @@ class ValueRelation:
         )
 
 
+class LayerUploadStatus(Enum):
+    """Describe whether a layer can be uploaded or should be skipped."""
+
+    READY = auto()
+    BAD_GEOMETRY = auto()
+    INVALID_VECTOR_BASEMAP_STYLE = auto()
+    VECTOR_BASEMAP_SERVER_UNSUPPORTED = auto()
+
+    @property
+    def has_rejection_reason(self) -> bool:
+        """Tell callers whether to report a layer rejection to the user.
+
+        :return: Whether this status has a user-facing explanation.
+        """
+        return self in (
+            self.INVALID_VECTOR_BASEMAP_STYLE,
+            self.VECTOR_BASEMAP_SERVER_UNSUPPORTED,
+        )
+
+
 class QGISResourceJob(NGWResourceModelJob):
     SUITABLE_LAYER = 0
     SUITABLE_LAYER_BAD_GEOMETRY = 1
@@ -259,17 +284,86 @@ class QGISResourceJob(NGWResourceModelJob):
         raise NgConnectError("Request was canceled")
 
     def isSuitableLayer(self, qgs_map_layer: QgsMapLayer):
+        status = self.check_layer_upload(qgs_map_layer)
+        if status is LayerUploadStatus.READY:
+            return self.SUITABLE_LAYER
+        if status is LayerUploadStatus.BAD_GEOMETRY:
+            return self.SUITABLE_LAYER_BAD_GEOMETRY
+        return self.SUITABLE_LAYER_UNSUPPORTED
+
+    @classmethod
+    def check_layer_upload(
+        cls,
+        qgs_map_layer: QgsMapLayer,
+        *,
+        connection: Optional[QgsNgwConnection] = None,
+    ) -> LayerUploadStatus:
+        """Check the layer and, if provided, the destination server.
+
+        :param qgs_map_layer: Layer to publish.
+        :param connection: Destination connection. Omit it for a local check
+            without server requests, such as when enabling upload actions.
+        :return: Upload eligibility or the reason the layer cannot be uploaded.
+        """
         layer_type = qgs_map_layer.type()
         if layer_type == LayerType.VectorTile:
-            return self.SUITABLE_LAYER_UNSUPPORTED
-
-        if (
+            if not cls._has_publishable_basemap_style(qgs_map_layer):
+                return LayerUploadStatus.INVALID_VECTOR_BASEMAP_STYLE
+            if (
+                connection is not None
+                and not connection.has_support_for_feature(
+                    NgwServerFeature.VECTOR_TILE_BASEMAP
+                )
+            ):
+                return LayerUploadStatus.VECTOR_BASEMAP_SERVER_UNSUPPORTED
+        elif (
             layer_type == LayerType.Vector
             and qgs_map_layer.geometryType() == GeometryType.Unknown
         ):
-            return self.SUITABLE_LAYER_BAD_GEOMETRY
+            return LayerUploadStatus.BAD_GEOMETRY
 
-        return self.SUITABLE_LAYER
+        return LayerUploadStatus.READY
+
+    @staticmethod
+    def _has_publishable_basemap_style(layer: QgsMapLayer) -> bool:
+        """Check whether the layer source has a style URL we can publish.
+
+        :param layer: Vector tile layer to inspect.
+        :return: Whether the layer has an HTTP(S) style URL without embedded
+            credentials.
+        """
+        uri = QgsDataSourceUri()
+        uri.setEncodedUri(layer.source())
+        style_url = QUrl(uri.param("styleUrl"), QUrl.ParsingMode.StrictMode)
+        return not (
+            not style_url.isValid()
+            or style_url.scheme() not in ("http", "https")
+            or not style_url.host()
+            or style_url.userName()
+            or style_url.password()
+            or any(
+                QgisLayerSourceSanitizer.is_sensitive_query_parameter(name)
+                for name, _ in parse_qsl(
+                    style_url.query(), keep_blank_values=True
+                )
+            )
+        )
+
+    @staticmethod
+    def _vector_basemap_zoom(
+        uri: QgsDataSourceUri, parameter: str
+    ) -> Optional[int]:
+        """Read an explicit zoom limit from the vector tile URI.
+
+        :param uri: Decoded source of the vector tile layer.
+        :param parameter: Name of the zoom parameter in the URI.
+        :return: The zoom limit, or ``None`` if missing or invalid.
+        """
+        try:
+            zoom = int(uri.param(parameter))
+        except ValueError:
+            return None
+        return zoom if zoom >= 0 else None
 
     def _is_mbtiles_layer(self, qgs_map_layer: QgsMapLayer) -> bool:
         return self._mbtiles_path(qgs_map_layer) is not None
@@ -353,16 +447,21 @@ class QGISResourceJob(NGWResourceModelJob):
 
     def importQGISMapLayer(self, qgs_map_layer, ngw_parent_resource):
         self._raise_if_canceled()
-        if (
-            self.isSuitableLayer(qgs_map_layer)
-            == self.SUITABLE_LAYER_UNSUPPORTED
-        ):
-            return []
+        status = self.check_layer_upload(
+            qgs_map_layer,
+            connection=ngw_parent_resource.res_factory.connection,
+        )
+        self._raise_layer_upload_rejection(qgs_map_layer, status)
 
         ngw_parent_resource.update()
         self._raise_if_canceled()
 
         layer_type = qgs_map_layer.type()
+
+        if layer_type == LayerType.VectorTile:
+            return [
+                self.importQgsVectorBasemap(qgs_map_layer, ngw_parent_resource)
+            ]
 
         if layer_type == LayerType.Vector:
             return [
@@ -395,6 +494,56 @@ class QGISResourceJob(NGWResourceModelJob):
             )
 
         return []
+
+    @staticmethod
+    def _raise_layer_upload_rejection(
+        layer: QgsMapLayer, status: LayerUploadStatus
+    ) -> None:
+        """Turn a layer rejection reason into a localized upload error.
+
+        :param layer: Layer whose upload was rejected.
+        :param status: Eligibility result carrying the rejection reason.
+        :return: None if the status does not carry a rejection reason.
+        :raises NgConnectError: The localized reason why the upload was rejected.
+        """
+        if status is LayerUploadStatus.INVALID_VECTOR_BASEMAP_STYLE:
+            # fmt: off
+            message = QCoreApplication.translate(
+                "QGISResourceJob",
+                'Basemap "{}" needs an HTTP or HTTPS style URL without embedded credentials.'
+            ).format(layer.name())
+            # fmt: on
+        elif status is LayerUploadStatus.VECTOR_BASEMAP_SERVER_UNSUPPORTED:
+            # fmt: off
+            message = QCoreApplication.translate(
+                "QGISResourceJob",
+                'Cannot publish basemap "{}": this NextGIS Web version does not support vector tile basemaps.'
+            ).format(layer.name())
+            # fmt: on
+        else:
+            return
+
+        raise NgConnectError(log_message=message, user_message=message)
+
+    def importQgsVectorBasemap(
+        self, layer: QgsMapLayer, group: NGWGroupResource
+    ) -> NGWBaseMap:
+        """Publish a validated vector tile layer as a reference to its style.
+
+        :param layer: Vector tile layer that passed the upload checks.
+        :param group: Destination resource group.
+        :return: The new NextGIS Web basemap.
+        """
+        uri = QgsDataSourceUri()
+        uri.setEncodedUri(layer.source())
+        return NGWBaseMap.create_vector_tiles_in_group(
+            self.unique_resource_name(layer.name(), group),
+            group,
+            uri.param("styleUrl"),
+            getQgsMapLayerEPSG(layer),
+            self._vector_basemap_zoom(uri, "zmin"),
+            self._vector_basemap_zoom(uri, "zmax"),
+        )
 
     def importQgsPluginLayer(self, qgs_plugin_layer, ngw_group):
         # Look for QMS plugin layer
@@ -1495,14 +1644,18 @@ class QGISResourcesUploader(QGISResourceJob):
         self._raise_if_canceled()
 
     def _check_quote(self, add_map: bool = False) -> None:
+        connection = self.parent_group_resource.res_factory.connection
+
         def resource_type_for_layer(node: QgsLayerTreeNode) -> Optional[str]:
             layer = cast(QgsLayerTreeLayer, node).layer()
-            if (
-                layer is None
-                or self.isSuitableLayer(layer)
-                == self.SUITABLE_LAYER_UNSUPPORTED
-            ):
+            if layer is None:
                 return None
+            status = self.check_layer_upload(layer, connection=connection)
+            if status is not LayerUploadStatus.READY:
+                return None
+
+            if layer.type() == LayerType.VectorTile:
+                return "basemap_layer"
 
             if isinstance(layer, QgsVectorLayer):
                 return "vector_layer"
@@ -1549,9 +1702,11 @@ class QGISResourcesUploader(QGISResourceJob):
         if add_map:
             counter["webmap"] = 1
         del counter[None]
+        if not counter:
+            return
 
         try:
-            self.parent_group_resource.res_factory.connection.post(
+            connection.post(
                 "/api/component/resource/check_quota",
                 counter,
                 feedback=self._feedback,
@@ -1619,7 +1774,8 @@ class QGISResourcesUploader(QGISResourceJob):
                 layer = node.layer()
                 if (
                     layer is not None
-                    and self.isSuitableLayer(layer) == self.SUITABLE_LAYER
+                    and self.check_layer_upload(layer)
+                    is LayerUploadStatus.READY
                 ):
                     count += 1
             elif isinstance(node, QgsLayerTreeGroup):
@@ -1645,12 +1801,15 @@ class QGISResourcesUploader(QGISResourceJob):
             self._raise_if_canceled()
 
             if isinstance(node, QgsLayerTreeLayer):
-                if self.isSuitableLayer(node.layer()) != self.SUITABLE_LAYER:
-                    continue
                 layer = node.layer()
-                assert layer is not None
-                self._processed_layers += 1
-                self._current_layer_number = self._processed_layers
+                if layer is None:
+                    continue
+                status = self.check_layer_upload(layer)
+                if status is LayerUploadStatus.READY:
+                    self._processed_layers += 1
+                    self._current_layer_number = self._processed_layers
+                elif not status.has_rejection_reason:
+                    continue
                 try:
                     self.add_layer(
                         ngw_resource_group,
@@ -1870,17 +2029,25 @@ class QGISResourcesUploader(QGISResourceJob):
             elif ngw_resource.type_id == NGWBaseMap.type_id:
                 qgs_map_layer = layer_tree_item.layer()
                 assert qgs_map_layer is not None
+                display_name = ngw_resource.display_name
                 opacity = None
+                enabled = layer_tree_item.isVisible()
                 if isinstance(qgs_map_layer, QgsRasterLayer):
                     qgs_raster_layer = cast(QgsRasterLayer, qgs_map_layer)
                     renderer = qgs_raster_layer.renderer()
                     if renderer is not None:
                         opacity = renderer.opacity()
+                elif qgs_map_layer.type() == LayerType.VectorTile:
+                    display_name = qgs_map_layer.name()
+                    opacity = qgs_map_layer.opacity()
+                    if opacity == 0:
+                        enabled = False
+                        opacity = None
                 ngw_webmap_basemaps.append(
                     WebMapBaseMap(
                         ngw_resource.resource_id,
-                        ngw_resource.display_name,
-                        layer_tree_item.isVisible(),
+                        display_name,
+                        enabled,
                         opacity=opacity,
                     )
                 )
