@@ -15,7 +15,7 @@
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
 import json
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from qgis.core import QgsProviderRegistry
 
@@ -29,6 +29,27 @@ from .ngw_resource import NGWResource
 class NGWBaseMap(NGWResource):
     type_id = "basemap_layer"
     type_title = "NGW Base Map layer"
+
+    @property
+    def is_vector_tiles(self) -> bool:
+        """Identify basemaps backed by vector tiles.
+
+        :return: ``True`` if the resource declares the ``vector_tiles`` type.
+        """
+        return self._json[self.type_id].get("type") == "vector_tiles"
+
+    @property
+    def vector_tile_style(self) -> Tuple[str, Optional[int], Optional[int]]:
+        """Read the vector basemap configuration from the NGW resource.
+
+        :return: The style URL and the optional minimum and maximum zoom levels.
+        """
+        resource_json = self._json[self.type_id]
+        return (
+            resource_json["url"],
+            resource_json.get("z_min"),
+            resource_json.get("z_max"),
+        )
 
     @property
     def layer_params(self) -> Tuple[str, str, str]:
@@ -78,15 +99,6 @@ class NGWBaseMap(NGWResource):
         qms_ext_settings=None,
         use_basemap_qms_object=False,
     ):
-        connection = ngw_group_resource.res_factory.connection
-        params = dict(
-            resource=dict(
-                cls=cls.type_id,
-                display_name=name,
-                parent=dict(id=ngw_group_resource.resource_id),
-            )
-        )
-
         basemap_params = dict(url=base_map_url)
         if use_basemap_qms_object:
             basemap_params["type"] = "tms"
@@ -101,17 +113,74 @@ class NGWBaseMap(NGWResource):
                 qms_parameters = qms_ext_settings.toJSON()
             basemap_params["qms"] = qms_parameters
 
-        params[cls.type_id] = basemap_params
-        result = connection.post(
-            ngw_group_resource.get_api_collection_url(), params=params
-        )
+        return cls._create_in_group(name, ngw_group_resource, basemap_params)
 
-        ngw_resource = cls(
-            ngw_group_resource.res_factory,
+    @classmethod
+    def create_vector_tiles_in_group(
+        cls,
+        name: str,
+        group: NGWResource,
+        style_url: str,
+        epsg: Optional[int],
+        z_min: Optional[int],
+        z_max: Optional[int],
+    ) -> "NGWBaseMap":
+        """Create a vector tile basemap referencing an existing web style.
+
+        :param name: Display name of the new resource.
+        :param group: Destination resource group.
+        :param style_url: URL of the vector tile style.
+        :param epsg: EPSG code of the source CRS, if known.
+        :param z_min: Minimum source zoom, if specified.
+        :param z_max: Maximum source zoom, if specified.
+        :return: The newly created basemap resource.
+        """
+        basemap_params: Dict[str, Any] = {
+            "url": style_url,
+            "type": "vector_tiles",
+        }
+        basemap_params.update(
+            {
+                key: value
+                for key, value in {
+                    "epsg": epsg,
+                    "z_min": z_min,
+                    "z_max": z_max,
+                }.items()
+                if value is not None
+            }
+        )
+        return cls._create_in_group(name, group, basemap_params)
+
+    @classmethod
+    def _create_in_group(
+        cls,
+        name: str,
+        group: NGWResource,
+        basemap_params: Dict[str, Any],
+    ) -> "NGWBaseMap":
+        """Post a basemap definition and read the resulting resource.
+
+        :param name: Display name of the new resource.
+        :param group: Destination resource group.
+        :param basemap_params: Body of the ``basemap_layer`` section.
+        :return: The newly created basemap resource.
+        """
+        connection = group.res_factory.connection
+        params = {
+            "resource": {
+                "cls": cls.type_id,
+                "display_name": name,
+                "parent": {"id": group.resource_id},
+            },
+            cls.type_id: basemap_params,
+        }
+        result = connection.post(group.get_api_collection_url(), params=params)
+
+        return cls(
+            group.res_factory,
             NGWResource.receive_resource_obj(connection, result["id"]),
         )
-
-        return ngw_resource
 
 
 class NGWBaseMapExtSettings:

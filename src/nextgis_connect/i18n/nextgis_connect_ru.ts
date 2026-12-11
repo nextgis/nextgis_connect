@@ -4196,6 +4196,14 @@ Are you sure you want to continue?</source>
 <context>
     <name>QGISResourceJob</name>
     <message>
+        <source>Basemap &quot;{}&quot; needs an HTTP or HTTPS style URL without embedded credentials.</source>
+        <translation>Для подложки «{}» нужен URL стиля по HTTP или HTTPS без встроенных учётных данных.</translation>
+    </message>
+    <message>
+        <source>Cannot publish basemap &quot;{}&quot;: this NextGIS Web version does not support vector tile basemaps.</source>
+        <translation>Не удалось опубликовать подложку «{}»: эта версия NextGIS Web не поддерживает подложки из векторных тайлов.</translation>
+    </message>
+    <message>
         <location filename="../legacy/ngw/qgis/ngw_resource_model_4qgis.py" line="445"/>
         <source>create WMS connection</source>
         <translation>создание соединения WMS</translation>
@@ -4390,6 +4398,10 @@ NextGIS Web: {ngw_version}</translation>
 </context>
 <context>
     <name>QgisResourceBatchImporter</name>
+    <message>
+        <source>The style for basemap &quot;{}&quot; defines multiple vector tile sources. Only the first source was added: &quot;{}&quot;.</source>
+        <translation>В стиле подложки «{}» указано несколько источников векторных тайлов. Добавлен только первый: «{}».</translation>
+    </message>
     <message>
         <location filename="../legacy/tree_widget/view.py" line="302"/>
         <source>All resources of the Web GIS will be added to QGIS. Do you want to continue?</source>
@@ -5796,6 +5808,33 @@ To fix this, change geometry type of your layer(s) and recreate WFS service.</so
         <location filename="../plugin/plugin_container.py" line="405"/>
         <source>About plugin...</source>
         <translation type="obsolete">О модуле...</translation>
+    </message>
+</context>
+<context>
+    <name>QgisVectorBasemap</name>
+    <message>
+        <source>This QGIS build does not support vector tiles.</source>
+        <translation>Эта сборка QGIS не поддерживает векторные тайлы.</translation>
+    </message>
+    <message>
+        <source>The vector tile zoom ranges do not overlap.</source>
+        <translation>Диапазоны уровней масштабирования векторных тайлов не пересекаются.</translation>
+    </message>
+    <message>
+        <source>Could not load the vector tile style or find its tile sources.</source>
+        <translation>Не удалось загрузить стиль векторных тайлов или найти его источники.</translation>
+    </message>
+    <message>
+        <source>The style contains no vector tile sources.</source>
+        <translation>Стиль не содержит источников векторных тайлов.</translation>
+    </message>
+    <message>
+        <source>Vector tile source &quot;{}&quot; has no tile URL.</source>
+        <translation>У источника векторных тайлов «{}» нет URL тайлов.</translation>
+    </message>
+    <message>
+        <source>The vector tile style or TileJSON is not a JSON object.</source>
+        <translation>Стиль векторных тайлов или TileJSON не является объектом JSON.</translation>
     </message>
 </context>
 </TS>

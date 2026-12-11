@@ -27,6 +27,7 @@ from nextgis_connect.legacy.ngw.qt.qt_ngw_resource_model_job_error import (
     JobError,
 )
 from nextgis_connect.platform.qgis.compat import LayerType, is_mvt_supported
+from nextgis_connect.platform.qgis.errors import NgConnectError
 
 
 def test_vector_tile_layer_is_not_suitable_for_upload(qgis_app) -> None:
@@ -52,7 +53,7 @@ def test_mbtiles_raster_layer_is_suitable_for_upload(qgis_app) -> None:
     assert job.isSuitableLayer(layer) == job.SUITABLE_LAYER
 
 
-def test_unsupported_layer_is_skipped_before_parent_resource_update(
+def test_missing_basemap_style_is_reported_before_parent_resource_update(
     qgis_app,
 ) -> None:
     del qgis_app
@@ -62,11 +63,16 @@ def test_unsupported_layer_is_skipped_before_parent_resource_update(
     layer = mock.Mock(spec=QgsMapLayer)
     layer.type.return_value = LayerType.VectorTile
     layer.source.return_value = ""
+    layer.name.return_value = "Basemap"
     parent_resource = mock.Mock()
     job = QGISResourceJob()
 
-    assert job.importQGISMapLayer(layer, parent_resource) == []
+    with pytest.raises(
+        NgConnectError, match="needs an HTTP or HTTPS style URL"
+    ):
+        job.importQGISMapLayer(layer, parent_resource)
     parent_resource.update.assert_not_called()
+    parent_resource.res_factory.connection.post.assert_not_called()
 
 
 def test_mbtiles_raster_overwrite_is_rejected_before_file_preparation(

@@ -131,6 +131,12 @@ class NgwServerFeature(Enum):
         "nextgisweb",
         parse_version("5.6.0.dev11"),
     )
+    # Added in the same NGW migration as structured QMS metadata.
+    VECTOR_TILE_BASEMAP = (
+        "vector_tile_basemap",
+        "nextgisweb",
+        parse_version("5.6.0.dev11"),
+    )
 
     @property
     def component(self):

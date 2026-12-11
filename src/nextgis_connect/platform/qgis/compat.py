@@ -150,6 +150,15 @@ def is_mvt_supported() -> bool:
     )
 
 
+def can_resolve_vector_tile_sources_from_style() -> bool:
+    """Check for the multi-source style URI resolver in PyQGIS.
+
+    :return: ``True`` if ``QgsVectorTileUtils.updateUriSources`` is callable.
+    """
+    utils = getattr(qgis_core, "QgsVectorTileUtils", None)
+    return callable(getattr(utils, "updateUriSources", None))
+
+
 if Qgis.versionInt() >= QGIS_3_34 or TYPE_CHECKING:
     LayerFilter = Qgis.LayerFilter
     LayerFilters = Qgis.LayerFilters

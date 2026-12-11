@@ -57,9 +57,11 @@ from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batc
     ResourceExtentSubjectFactory,
 )
 from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batch_layer import (
+    BatchLayerCreationParameters,
     BatchLayerId,
     QgisBatchLayerFactory,
     QgisLayerCreationParameters,
+    VectorBasemapCreationParameters,
 )
 from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batch_layer_metadata import (
     QgisVectorLayerMetadataApplicator,
@@ -80,6 +82,7 @@ from nextgis_connect.legacy.detached_editing.utils import (
     detached_layer_uri,
 )
 from nextgis_connect.legacy.ngw.core import (
+    NGWBaseMap,
     NGWGroupResource,
     NGWOgcfService,
     NGWPostgisLayer,
@@ -118,7 +121,7 @@ if TYPE_CHECKING:
     assert isinstance(iface, QgisInterface)
 
 InsertionId = BatchLayerId
-LayerParams = Tuple[str, str, str]
+LayerParams = Union[Tuple[str, str, str], VectorBasemapCreationParameters]
 
 InsertionPoint = QgsLayerTreeRegistryBridge.InsertionPoint
 
@@ -131,7 +134,7 @@ class QgisResourceBatchImporter(QObject):
 
     __is_mass_adding: bool
 
-    __layers_params: Dict[InsertionId, QgisLayerCreationParameters]
+    __layers_params: Dict[InsertionId, BatchLayerCreationParameters]
     __layers: Dict[InsertionId, QgsMapLayer]
     __default_styles: Dict[QModelIndex, int]
     __skipped_resources: Set[InsertionId]
@@ -709,9 +712,9 @@ class QgisResourceBatchImporter(QObject):
 
         insertion_point = self.__insertion_stack[-1]
 
-        enabled_basemap_index = 0
+        enabled_basemap_index = -1
 
-        for i, basemap in enumerate(webmap.basemaps):
+        for basemap in webmap.basemaps:
             if (
                 id(basemap) in self.__skipped_resources
                 or basemap.resource_id in self.__skipped_resources
@@ -749,10 +752,12 @@ class QgisResourceBatchImporter(QObject):
             )
             assert layer_node is not None
             layer_node.setExpanded(False)
-            insertion_point.position += 1
 
-            if basemap.enabled:
-                enabled_basemap_index = i
+            is_enabled = basemap.enabled and enabled_basemap_index == -1
+            layer_node.setItemVisibilityChecked(is_enabled)
+            if is_enabled:
+                enabled_basemap_index = insertion_point.position
+            insertion_point.position += 1
 
         basemaps_group.setIsMutuallyExclusive(
             True, initialChildIndex=enabled_basemap_index
@@ -786,8 +791,10 @@ class QgisResourceBatchImporter(QObject):
         params: LayerParams,
         context: ResourceAddingErrorContext,
     ) -> None:
-        self.__layers_params[insertion_id] = QgisLayerCreationParameters(
-            *params
+        self.__layers_params[insertion_id] = (
+            QgisLayerCreationParameters(*params)
+            if isinstance(params, tuple)
+            else params
         )
         self.__adding_error_contexts[insertion_id] = context
 
@@ -1006,7 +1013,10 @@ class QgisResourceBatchImporter(QObject):
         self.__layers_params = {
             insertion_id: params
             for insertion_id, params in self.__layers_params.items()
-            if not params.is_empty
+            if not (
+                isinstance(params, QgisLayerCreationParameters)
+                and params.is_empty
+            )
         }
 
     def __collect_params_for_index_with_error_handling(
@@ -1039,7 +1049,7 @@ class QgisResourceBatchImporter(QObject):
                 )
 
     def __collect_params_for_layer_index(self, index: QModelIndex) -> None:
-        resource: NGWVectorLayer = index.data(QNGWResourceItem.NGWResourceRole)
+        resource: NGWResource = index.data(QNGWResourceItem.NGWResourceRole)
         params = self.__collect_params_for_layer_resource(resource)
 
         styles = self.__style_applicator.style_resources(index)
@@ -1073,6 +1083,8 @@ class QgisResourceBatchImporter(QObject):
     def __collect_params_for_layer_resource(
         self, resource: NGWResource
     ) -> LayerParams:
+        if isinstance(resource, NGWBaseMap):
+            return self.__collect_params_for_basemap(resource)
         if isinstance(resource, NGWVectorLayer):
             return self.__collect_params_for_detached_layer(resource)
         if isinstance(resource, SERVICE_LAYER_RESOURCE_TYPES):
@@ -1085,6 +1097,23 @@ class QgisResourceBatchImporter(QObject):
         raise NgConnectError(
             f"Unsupported resource: {resource!r}",
             code=ErrorCode.AddingError,
+        )
+
+    def __collect_params_for_basemap(self, basemap: NGWBaseMap) -> LayerParams:
+        """Prepare the parameters needed to create an NGW basemap.
+
+        :param basemap: Raster or vector tile basemap resource.
+        :return: Ready raster provider arguments or vector basemap style parameters.
+        """
+        if not basemap.is_vector_tiles:
+            return basemap.layer_params
+
+        style_url, z_min, z_max = basemap.vector_tile_style
+        return VectorBasemapCreationParameters(
+            style_url=style_url,
+            name=basemap.display_name,
+            z_min=z_min,
+            z_max=z_max,
         )
 
     def __collect_params_for_webmap(self, index: QModelIndex) -> None:
@@ -1313,14 +1342,13 @@ class QgisResourceBatchImporter(QObject):
             NgConnectInterface.instance().task_manager
         )
         try:
-            self.__layers = cast(
-                Dict[InsertionId, QgsMapLayer],
-                self.__layer_factory.create(self.__layers_params),
-            )
+            result = self.__layer_factory.create(self.__layers_params)
+            self.__layers = result.layers
         finally:
             self.__layer_factory = None
         self.__raise_if_cancelled()
-        self.__remove_invalid_layers_after_user_choice()
+        self.__handle_layer_creation_errors(result.errors)
+        self.__collect_partial_basemap_warnings(result.partial_basemaps)
         self.__raise_if_cancelled()
 
         if len(self.__layers) == 0:
@@ -1337,7 +1365,20 @@ class QgisResourceBatchImporter(QObject):
             self.__layers.values(), addToLegend=False
         )
 
-    def __remove_invalid_layers_after_user_choice(self) -> None:
+    def __handle_layer_creation_errors(
+        self, errors: Dict[InsertionId, Exception]
+    ) -> None:
+        """Handle worker errors and remove invalid layers the user skips.
+
+        :param errors: Worker exceptions keyed by layer insertion ID.
+        :return: None.
+        :raises Exception: A creation error that cannot be skipped.
+        """
+        for insertion_id, error in errors.items():
+            context = self.__adding_error_contexts[insertion_id]
+            if not self.__skip_after_adding_error(error, context):
+                raise error
+
         for insertion_id, layer in list(self.__layers.items()):
             if layer.isValid():
                 continue
@@ -1366,6 +1407,23 @@ class QgisResourceBatchImporter(QObject):
 
             self.__layers.pop(insertion_id, None)
             layer.deleteLater()
+
+    def __collect_partial_basemap_warnings(
+        self, partial_basemaps: Dict[InsertionId, str]
+    ) -> None:
+        """Add warnings for basemaps imported with only their first source.
+
+        :param partial_basemaps: Names of the retained sources keyed by layer
+            insertion ID.
+        :return: None.
+        """
+        for insertion_id, source_name in partial_basemaps.items():
+            context = self.__adding_error_contexts[insertion_id]
+            message = self.tr(
+                'The style for basemap "{}" defines multiple vector tile sources. '
+                'Only the first source was added: "{}".'
+            ).format(context.display_name, source_name)
+            self.__warnings.append(NgConnectWarning(user_message=message))
 
     def __process_indexes_list(self) -> None:
         def has_parent_in_list(index: QModelIndex) -> bool:
