@@ -29,17 +29,29 @@ class DetachedLayerEdit(edit):
     def __init__(self, layer: QgsVectorLayer) -> None:
         super().__init__(layer)
         self.container = None
+        self._read_only = layer.readOnly()
+
+    def __enter__(self) -> QgsVectorLayer:
+        layer = self.layer
         if is_ngw_container(layer):
             path = container_path(layer)
             self.container = DetachedContainer(path)
             self.container.add_layer(layer)
             layer.setReadOnly(False)
+        try:
+            return super().__enter__()
+        except Exception:
+            self._detach()
+            raise
 
     def __exit__(self, ex_type, ex_value, traceback) -> bool:
-        result = super().__exit__(ex_type, ex_value, traceback)
+        try:
+            return super().__exit__(ex_type, ex_value, traceback)
+        finally:
+            self._detach()
 
+    def _detach(self) -> None:
         if self.container is not None:
             self.container.delete_layer(self.layer.id())
             self.container = None
-
-        return result
+            self.layer.setReadOnly(self._read_only)

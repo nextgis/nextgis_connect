@@ -35,6 +35,7 @@ from qgis.core import (
     QgsMemoryProviderUtils,
     QgsVectorLayer,
 )
+from qgis.PyQt import sip
 from qgis.PyQt.QtCore import QObject, pyqtSignal, pyqtSlot
 from qgis.PyQt.QtWidgets import QMessageBox
 
@@ -152,6 +153,20 @@ class DetachedLayer(QObject):
 
         if layer.isEditable():
             self.__start_listen_changes()
+
+    def detach(self) -> None:
+        """Stop tracking immediately, even if Qt defers object deletion."""
+        layer = self.__qgs_layer
+        if sip.isdeleted(layer):
+            return
+        layer.editingStarted.disconnect(self.__start_listen_changes)
+        layer.editingStopped.disconnect(self.__stop_listen_changes)
+        layer.customPropertyChanged.disconnect(
+            self.__on_custom_property_changed
+        )
+        layer.afterCommitChanges.disconnect(self.__on_commit_changes)
+        if self.__edit_buffer is not None:
+            self.__disconnect_edit_signals()
 
     @property
     def container(self) -> "DetachedContainer":
@@ -634,6 +649,8 @@ class DetachedLayer(QObject):
 
     @pyqtSlot()
     def __start_listen_changes(self) -> None:
+        if self.__edit_buffer is not None:
+            return
         metadata = self.__container.metadata
         logger.debug(f"Start listening changes in layer {metadata}")
         self.__tracker.metadata = metadata
@@ -673,6 +690,19 @@ class DetachedLayer(QObject):
         if self.__qgs_layer.isEditable():
             return
 
+        self.__disconnect_edit_signals()
+        self.__emit_errors()
+        self.__clear()
+        self.__edit_buffer = None
+
+        metadata = self.__container.metadata
+        logger.debug(f"Stop listening changes in layer {metadata}")
+
+        self.editing_finished.emit()
+
+    def __disconnect_edit_signals(self) -> None:
+        assert self.__edit_buffer is not None
+        self.__edit_buffer.detach()
         self.__qgs_layer.committedFeaturesAdded.disconnect(
             self.__tracker.added_features
         )
@@ -696,15 +726,6 @@ class DetachedLayer(QObject):
         self.__qgs_layer.beforeCommitChanges.disconnect(self.__create_backup)
         self.__qgs_layer.beforeRollBack.disconnect(self.__on_rollback)
         self.__qgs_layer.afterCommitChanges.disconnect(self.__clear)
-
-        self.__emit_errors()
-        self.__clear()
-        self.__edit_buffer = None
-
-        metadata = self.__container.metadata
-        logger.debug(f"Stop listening changes in layer {metadata}")
-
-        self.editing_finished.emit()
 
     @pyqtSlot()
     def __clear(self) -> None:

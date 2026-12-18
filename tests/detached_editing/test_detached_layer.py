@@ -32,6 +32,9 @@ from nextgis_connect.legacy.detached_editing.change_journal import (
 from nextgis_connect.legacy.detached_editing.change_tracker import (
     DetachedChangeTracker,
 )
+from nextgis_connect.legacy.detached_editing.container.editing.detached_layer_edit import (
+    DetachedLayerEdit,
+)
 from nextgis_connect.legacy.detached_editing.detached_layer import (
     DetachedLayer,
 )
@@ -62,6 +65,7 @@ from nextgis_connect.platform.qgis.errors import (
     ContainerError,
     DetachedEditingError,
 )
+from nextgis_connect.plugin.plugin_interface import NgConnectInterface
 from tests.detached_editing.utils import mock_container
 from tests.ng_connect_testcase import (
     NgConnectTestCase,
@@ -223,6 +227,33 @@ class ChangesChecker:
 
 
 class TestDetachedLayer(NgConnectTestCase):
+    @mock_container(TestData.Points)
+    def test_consecutive_sessions_write_each_change_once(
+        self, container_mock: MagicMock, qgs_layer: QgsVectorLayer
+    ) -> None:
+        original_ids = qgs_layer.allFeatureIds()
+        feature = QgsFeature(qgs_layer.fields())
+        feature.setGeometry(QgsGeometry.fromWkt("Point (10 20)"))
+        with patch.object(NgConnectInterface, "instance"), patch.object(
+            DetachedChangeJournal,
+            "write",
+            autospec=True,
+            side_effect=DetachedChangeJournal.write,
+        ) as write:
+            with DetachedLayerEdit(qgs_layer):
+                self.assertTrue(qgs_layer.deleteFeatures(original_ids))
+            with DetachedLayerEdit(qgs_layer):
+                self.assertTrue(qgs_layer.addFeature(feature))
+            self.assertEqual(write.call_count, 2)
+
+        with closing(make_connection(container_mock.path)) as db:
+            added = db.execute("SELECT fid FROM ngw_added_features")
+            self.assertEqual(
+                {row[0] for row in added}, set(qgs_layer.allFeatureIds())
+            )
+            removed = db.execute("SELECT fid FROM ngw_removed_features")
+            self.assertEqual({row[0] for row in removed}, set(original_ids))
+
     @mock_container(TestData.Points)
     def test_emits_signals_on_start_and_stop_editing(
         self, container_mock: MagicMock, qgs_layer: QgsVectorLayer

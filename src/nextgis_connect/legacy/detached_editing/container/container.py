@@ -396,6 +396,7 @@ class DetachedContainer(QObject):
 
     def delete_layer(self, layer_id: str) -> None:
         layer = self.__detached_layers.pop(layer_id)
+        layer.detach()
         layer.deleteLater()
         del layer
 

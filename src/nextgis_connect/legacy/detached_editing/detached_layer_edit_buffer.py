@@ -104,6 +104,16 @@ class DetachedLayerEditBuffer(QObject):
         self.__added_features: List[QgsFeatureId] = []
         self.__deleted_features: Set[QgsFeatureId] = set()
 
+    def detach(self) -> None:
+        """Disconnect this session from the layer and any live edit buffer."""
+        layer = self._detached_layer.qgs_layer
+        layer.beforeCommitChanges.disconnect(self.__log_added_features)
+        layer.committedFeaturesAdded.disconnect(self.__map_added_features)
+        buffer = layer.editBuffer()
+        if buffer is not None:
+            buffer.featureAdded.disconnect(self.__on_feature_added)
+            buffer.featureDeleted.disconnect(self.__on_feature_deleted)
+
     @property
     def layer(self) -> "DetachedLayer":
         """Get the associated detached layer.
