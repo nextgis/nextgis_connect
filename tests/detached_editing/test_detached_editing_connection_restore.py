@@ -19,7 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
-from qgis.core import QgsProject, QgsVectorLayer
+from qgis.core import QgsProject, QgsRasterLayer, QgsVectorLayer
 
 from nextgis_connect.legacy.detached_editing.detached_editing import (
     DetachedEditing,
@@ -105,6 +105,43 @@ def test_failed_empty_container_creation_removes_cache_placeholder(
 
 
 class TestDetachedEditingConnectionRestore(NgConnectTestCase):
+    def test_new_connection_restores_open_cog_layer(self) -> None:
+        server = "https://example.nextgis.com"
+        source = f"/vsicurl/{server}/api/resource/47184/cog authcfg='old1234'"
+        connection = NgwConnection("local", "Local", server, "new1234")
+        layer = MagicMock(spec=QgsRasterLayer)
+        layer.providerType.return_value = "gdal"
+        layer.source.return_value = source
+        layer.name.return_value = "Raster"
+        service = DetachedEditing.__new__(DetachedEditing)
+        module = "nextgis_connect.legacy.detached_editing"
+        with patch(f"{module}.detached_editing.QgsProject") as project, patch(
+            f"{module}.detached_editing.NgwConnectionsManager"
+        ) as manager, patch(
+            f"{module}.container.path_preprocessor.NgwConnectionsManager",
+            manager,
+        ), patch(
+            f"{module}.container.path_preprocessor.QgsApplication"
+        ) as app:
+            project.instance().mapLayers.return_value = {"raster": layer}
+            manager.return_value.connection.return_value = connection
+            manager.return_value.connections = [connection]
+            app.authManager().availableAuthMethodConfigs.return_value = {
+                "new1234": MagicMock()
+            }
+            with patch(
+                "nextgis_connect.legacy.ngw_connection.domain.connection.QgsApplication"
+            ) as auth_app:
+                auth_app.authManager().configAuthMethodKey.return_value = (
+                    "Basic"
+                )
+                service.on_connection_updated(
+                    connection.id, ConnectionUpdateState.CREATED
+                )
+        layer.setDataSource.assert_called_once_with(
+            source.replace("old1234", "new1234"), "Raster", "gdal"
+        )
+
     def tearDown(self) -> None:
         QgsProject.instance().removeAllMapLayers()
         super().tearDown()

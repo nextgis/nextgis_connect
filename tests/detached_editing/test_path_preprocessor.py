@@ -26,6 +26,8 @@ from qgis.core import (
     QgsFields,
     QgsPathResolver,
     QgsProject,
+    QgsProviderRegistry,
+    QgsReadWriteContext,
     QgsVectorFileWriter,
     QgsVectorLayer,
 )
@@ -44,6 +46,7 @@ from nextgis_connect.legacy.detached_editing.utils import (
     container_changes,
     container_metadata,
 )
+from nextgis_connect.legacy.ngw_connection import NgwConnection
 from nextgis_connect.legacy.settings.ng_connect_settings import (
     NgConnectSettings,
 )
@@ -94,6 +97,44 @@ class TestPathPreprocessor(NgConnectTestCase):
     def _assert_no_error_emitted(self) -> None:
         QgsApplication.instance().processEvents()
         self._error_mock.assert_not_called()
+
+    def test_gdal_resolves_missing_cog_auth_for_same_server(self) -> None:
+        server = "https://example.nextgis.com"
+        source = f"/vsicurl/{server}/api/resource/47184/cog authcfg='old1234'"
+        connection = NgwConnection("local", "Local", server + "/", "new1234")
+        module = "nextgis_connect.legacy.detached_editing.container.path_preprocessor"
+        context = QgsReadWriteContext()
+        context.setPathResolver(
+            QgsPathResolver(QgsProject.instance().fileName())
+        )
+        gdal = QgsProviderRegistry.instance().providerMetadata("gdal")
+        with patch(f"{module}.NgwConnectionsManager") as manager, patch(
+            f"{module}.QgsApplication"
+        ) as app, patch(
+            "nextgis_connect.legacy.ngw_connection.domain.connection.QgsApplication"
+        ) as auth_app:
+            auth_app.authManager().configAuthMethodKey.return_value = "Basic"
+            manager.return_value.connections = [connection]
+            configs = {"new1234": MagicMock()}
+            app.authManager().availableAuthMethodConfigs.return_value = configs
+            resolved = gdal.relativeToAbsoluteUri(source, context)
+            self.assertEqual(resolved, source.replace("old1234", "new1234"))
+            for other in (
+                source.replace(server, server + ".invalid"),
+                source.replace("https:", "http:"),
+                source.replace("/cog", "/geojson"),
+                source.split(" authcfg")[0],
+            ):
+                self.assertEqual(self._path_preprocessor(other), other)
+            configs["old1234"] = MagicMock()
+            self.assertEqual(self._path_preprocessor(source), source)
+            del configs["old1234"]
+            configs["new5678"] = MagicMock()
+            manager.return_value.connections.append(
+                NgwConnection("second", "Other", server, "new5678")
+            )
+            self.assertEqual(self._path_preprocessor(source), source)
+        self._assert_no_error_emitted()
 
     def test_not_a_container(self) -> None:
         with self.subTest("WMS"):

@@ -18,7 +18,7 @@ import re
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import List, Optional, Tuple
 
-from qgis.core import QgsProject
+from qgis.core import QgsApplication, QgsProject
 from qgis.PyQt.QtCore import QDir, QObject, QTimer, pyqtSignal
 
 from nextgis_connect.legacy.detached_editing.container.cache_lifecycle import (
@@ -45,9 +45,50 @@ from nextgis_connect.legacy.ngw.core.ngw_vector_layer import NGWVectorLayer
 from nextgis_connect.legacy.ngw.qgis.qgis_ngw_connection import (
     QgsNgwConnection,
 )
-from nextgis_connect.legacy.ngw_connection import NgwConnectionsManager
+from nextgis_connect.legacy.ngw_connection import (
+    NgwConnection,
+    NgwConnectionsManager,
+)
 from nextgis_connect.platform.logging import logger
 from nextgis_connect.platform.storage.path_resolver import StoragePathResolver
+
+_COG_SOURCE = re.compile(
+    r"/vsicurl/(?P<server>https?://[A-Za-z0-9._:-]+(?:/[\w.-]+)*)"
+    r"/api/resource/[0-9]+/cog\s+authcfg='(?P<auth>[A-Za-z0-9]+)'"
+    r"(?:\|.*)?"
+)
+
+
+def restored_cog_source(
+    source: str, updated_connection: Optional[NgwConnection] = None
+) -> str:
+    """Replace a missing COG auth reference only for an unambiguous server."""
+    match = _COG_SOURCE.fullmatch(source)
+    if match is None:
+        return source
+
+    server = match["server"]
+    if updated_connection and updated_connection.url.rstrip("/") != server:
+        return source
+
+    configs = QgsApplication.authManager().availableAuthMethodConfigs()
+    if match["auth"] in configs:
+        return source
+
+    candidates = {
+        connection.auth_config_id
+        for connection in NgwConnectionsManager().connections
+        if connection.url.rstrip("/") == server
+        and connection.auth_config_id
+        and connection.auth_config_id in configs
+        and connection.method in ("", "Basic")
+    }
+    if len(candidates) != 1:
+        return source
+
+    auth_id = next(iter(candidates))
+    start, end = match.span("auth")
+    return source[:start] + auth_id + source[end:]
 
 
 class DetachedEditingPathPreprocessor(QObject):
@@ -68,6 +109,8 @@ class DetachedEditingPathPreprocessor(QObject):
         new_source = old_source
 
         try:
+            if old_source.startswith("/vsicurl/"):
+                return restored_cog_source(old_source)
             new_source = self._fix_path_or_create_container(old_source)
         except Exception:
             logger.exception("An error occurred while path preprocessing")

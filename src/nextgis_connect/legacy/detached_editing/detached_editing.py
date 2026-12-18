@@ -26,6 +26,7 @@ from qgis.core import (
     QgsMapLayer,
     QgsPathResolver,
     QgsProject,
+    QgsRasterLayer,
     QgsVectorLayer,
 )
 from qgis.gui import QgisInterface
@@ -44,6 +45,7 @@ from nextgis_connect.legacy.detached_editing.container.container_factory import 
 )
 from nextgis_connect.legacy.detached_editing.container.path_preprocessor import (
     DetachedEditingPathPreprocessor,
+    restored_cog_source,
 )
 from nextgis_connect.legacy.detached_editing.container.ui.layer_config_widget import (
     DetachedLayerConfigWidgetFactory,
@@ -328,6 +330,9 @@ class DetachedEditing(QObject):
         layers = list(project.mapLayers().values())
         handled_paths = set()
         for layer in layers:
+            if isinstance(layer, QgsRasterLayer):
+                self.__restore_raster_source(layer, connection)
+                continue
             container_path = self.__layer_container_path(layer)
             if container_path is not None and container_path in handled_paths:
                 continue
@@ -351,6 +356,17 @@ class DetachedEditing(QObject):
                 restored_container_path,
                 connection,
             )
+
+    @staticmethod
+    def __restore_raster_source(
+        layer: QgsRasterLayer, connection: NgwConnection
+    ) -> None:
+        if layer.providerType() != "gdal":
+            return
+        source = layer.source()
+        restored = restored_cog_source(source, connection)
+        if restored != source:
+            layer.setDataSource(restored, layer.name(), "gdal")
 
     def __setup_layers(self) -> None:
         if self.__is_unloaded:
