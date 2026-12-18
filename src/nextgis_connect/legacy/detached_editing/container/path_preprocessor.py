@@ -49,6 +49,9 @@ from nextgis_connect.legacy.ngw_connection import (
     NgwConnection,
     NgwConnectionsManager,
 )
+from nextgis_connect.legacy.ngw_connection.application.nextgis_auth import (
+    supports_cog,
+)
 from nextgis_connect.platform.logging import logger
 from nextgis_connect.platform.storage.path_resolver import StoragePathResolver
 
@@ -81,7 +84,7 @@ def restored_cog_source(
         if connection.url.rstrip("/") == server
         and connection.auth_config_id
         and connection.auth_config_id in configs
-        and connection.method in ("", "Basic")
+        and supports_cog(connection)
     }
     if len(candidates) != 1:
         return source

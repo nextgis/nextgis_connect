@@ -14,7 +14,6 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
-import importlib.util
 import uuid
 from dataclasses import dataclass
 from enum import Enum
@@ -62,6 +61,11 @@ from nextgis_connect.legacy.ngw_connection.application.connections_manager impor
 from nextgis_connect.legacy.ngw_connection.application.diagnostics.runner import (
     NgwConnectionVerifier,
 )
+from nextgis_connect.legacy.ngw_connection.application.nextgis_auth import (
+    HAS_NGSTD,
+    NextgisQgisUserAvailability,
+    NGAccess,
+)
 from nextgis_connect.legacy.ngw_connection.domain.connection import (
     NgwConnection,
 )
@@ -87,12 +91,9 @@ from nextgis_connect.ui_kit.buttons.loading import (
 )
 from nextgis_connect.ui_kit.icons import material_icon, plugin_icon, qgis_icon
 
-HAS_NGSTD = importlib.util.find_spec("ngstd") is not None
-NGAccess = None
 NGRequest = None
 if HAS_NGSTD:
     from ngstd.core import NGRequest  # type: ignore
-    from ngstd.framework import NGAccess  # type: ignore
 
 
 PLUGIN_PATH = Path(__file__).parent
@@ -114,39 +115,6 @@ class LoginChoice:
     title: str
     method: str = ""
     auth_config_id: Optional[str] = None
-
-
-class NextgisQgisUserAvailability:
-    AUTH_CONFIG_ID = "NextGIS"
-    AUTH_METHOD = "NextGIS"
-    UNSUPPORTED_ENDPOINT_PREFIX = "my.nextgis"
-
-    @classmethod
-    def is_available(cls) -> bool:
-        if not HAS_NGSTD or NGAccess is None:
-            return False
-
-        auth_manager = QgsApplication.authManager()
-        if auth_manager.isDisabled():
-            return False
-
-        if (
-            auth_manager.configAuthMethodKey(cls.AUTH_CONFIG_ID)
-            != cls.AUTH_METHOD
-        ):
-            return False
-
-        access = NGAccess.instance()
-        if not access.isUserAuthorized():
-            return False
-
-        endpoint_host = urlparse(access.endPoint()).hostname
-        if endpoint_host is None:
-            return False
-
-        return not endpoint_host.lower().startswith(
-            cls.UNSUPPORTED_ENDPOINT_PREFIX
-        )
 
 
 @dataclass(frozen=True)
@@ -470,13 +438,6 @@ class NgwConnectionEditDialog(QDialog, WIDGET):
         self.authWarningLabel.setContentsMargins(0, 0, 0, 0)
         self.authWarningLabel.setAlignment(
             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter
-        )
-        self.authWarningLabel.setToolTip(
-            self.tr(
-                "NextGIS authentication is not supported for my.nextgis.com"
-                " yet. Please choose Basic authentication or change"
-                " authentication endpoint."
-            )
         )
         self.authWarningLabel.hide()
 
@@ -802,21 +763,17 @@ class NgwConnectionEditDialog(QDialog, WIDGET):
         elif (
             HAS_NGSTD
             and choice is not None
-            and choice.kind != LoginChoiceKind.GUEST
+            and self.__login_choice_method(choice) == "NextGIS"
         ):
-            endpoint = NGAccess.instance().endPoint()  # type: ignore
-            domain = urlparse(endpoint).netloc
-            is_my = self.__login_choice_method(
-                choice
-            ) == "NextGIS" and domain.startswith("my.nextgis")
-
-            if is_my:
+            host = urlparse(NGAccess.instance().endPoint()).hostname
+            if host and host.startswith(
+                NextgisQgisUserAvailability.UNSUPPORTED_ENDPOINT_PREFIX
+            ):
                 warning_text = self.tr(
                     "NextGIS authentication is not supported for my.nextgis.com"
                     " yet. Please choose Basic authentication or change"
                     " authentication endpoint."
                 )
-                is_auth_valid = False
 
         self.authWarningLabel.setToolTip(warning_text)
         self.authWarningLabel.setVisible(warning_text != "")

@@ -21,8 +21,13 @@ from unittest.mock import MagicMock
 import pytest
 from qgis.PyQt.QtCore import Qt
 
+from nextgis_connect.legacy.ngw_connection.application import nextgis_auth
 from nextgis_connect.legacy.ngw_connection.application.connections_manager import (
     NgwConnectionsManager,
+)
+from nextgis_connect.legacy.ngw_connection.application.nextgis_auth import (
+    NextgisQgisUserAvailability,
+    supports_cog,
 )
 from nextgis_connect.legacy.ngw_connection.domain.connection import (
     NgwConnection,
@@ -33,14 +38,13 @@ from nextgis_connect.legacy.ngw_connection.presentation import (
 from nextgis_connect.legacy.ngw_connection.presentation.connection_edit_dialog import (
     LoginChoiceLabels,
     LoginChoiceResolver,
-    NextgisQgisUserAvailability,
     NgwConnectionEditDialog,
 )
 
 
 def test_nextgis_qgis_user_is_unavailable_without_ngstd(monkeypatch) -> None:
-    monkeypatch.setattr(connection_edit_dialog, "HAS_NGSTD", False)
-    monkeypatch.setattr(connection_edit_dialog, "NGAccess", None)
+    monkeypatch.setattr(nextgis_auth, "HAS_NGSTD", False)
+    monkeypatch.setattr(nextgis_auth, "NGAccess", None)
 
     assert not NextgisQgisUserAvailability.is_available()
 
@@ -62,8 +66,10 @@ def test_nextgis_qgis_user_is_unavailable_without_ngstd(monkeypatch) -> None:
         (False, "NextGIS", True, "https://auth.nextgis.com", True),
     ),
 )
+@pytest.mark.parametrize("version", ["1.2.9", "1.3.0"])
 def test_nextgis_qgis_user_availability_requires_usable_auth(
     monkeypatch,
+    version: str,
     is_auth_manager_disabled: bool,
     auth_method: str,
     is_user_authorized: bool,
@@ -82,15 +88,55 @@ def test_nextgis_qgis_user_availability_requires_usable_auth(
     ng_access = MagicMock()
     ng_access.instance.return_value = access
 
-    monkeypatch.setattr(connection_edit_dialog, "HAS_NGSTD", True)
-    monkeypatch.setattr(connection_edit_dialog, "NGAccess", ng_access)
+    monkeypatch.setattr(nextgis_auth, "HAS_NGSTD", True)
+    monkeypatch.setattr(nextgis_auth, "ngstd", MagicMock(__version__=version))
+    monkeypatch.setattr(nextgis_auth, "NGAccess", ng_access)
     monkeypatch.setattr(
-        connection_edit_dialog,
+        nextgis_auth,
         "QgsApplication",
         qgs_application,
     )
 
     assert NextgisQgisUserAvailability.is_available() is expected_result
+    connection = NgwConnection("id", "GIS", "https://example.org", "NextGIS")
+    assert supports_cog(connection) is (expected_result and version == "1.3.0")
+
+
+@pytest.mark.parametrize(
+    "version, allowed",
+    [
+        (None, False),
+        ("invalid", False),
+        ("1.2.9", False),
+        ("1.3.0", True),
+        ("1.4.0", True),
+    ],
+)
+def test_only_nextgis_cog_depends_on_ngstd_version(
+    monkeypatch, version, allowed
+) -> None:
+    library = None if version is None else MagicMock(__version__=version)
+    monkeypatch.setattr(nextgis_auth, "ngstd", library)
+    monkeypatch.setattr(
+        NextgisQgisUserAvailability, "is_available", lambda: True
+    )
+    connection = NgwConnection("id", "GIS", "https://example.org", "NextGIS")
+    assert supports_cog(connection) is allowed
+
+    connection = MagicMock(spec=NgwConnection)
+    connection.auth_config_id = "local01"
+    connection.method = "OAuth2"
+    assert not supports_cog(connection)
+
+
+@pytest.mark.parametrize(
+    "method, allowed", [("", True), ("Basic", True), ("Other", False)]
+)
+def test_cog_other_auth_methods(method: str, allowed: bool) -> None:
+    connection = MagicMock(spec=NgwConnection)
+    connection.auth_config_id = "local01" if method else None
+    connection.method = method
+    assert supports_cog(connection) is allowed
 
 
 def test_current_nextgis_qgis_user_remains_visible_when_editing(
@@ -223,10 +269,14 @@ def test_login_choice_resolver_filters_basic_users_by_web_gis(
     other_config.method.return_value = "Basic"
     other_config.uri.return_value = "https://other.nextgis.com"
     other_config.configMap.return_value = {"username": "Bob"}
+    oauth_config = MagicMock()
+    oauth_config.method.return_value = "OAuth2"
+    oauth_config.uri.return_value = "https://example.nextgis.com"
     auth_manager = MagicMock()
     auth_manager.availableAuthMethodConfigs.return_value = {
         "matching": matching_config,
         "other": other_config,
+        "oauth": oauth_config,
     }
     qgs_application = MagicMock()
     qgs_application.authManager.return_value = auth_manager

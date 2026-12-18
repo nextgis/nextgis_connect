@@ -102,6 +102,9 @@ from nextgis_connect.legacy.ngw.core.ngw_webmap import (
     NGWWebMapLayer,
 )
 from nextgis_connect.legacy.ngw_connection import NgwConnectionsManager
+from nextgis_connect.legacy.ngw_connection.application.nextgis_auth import (
+    supports_cog,
+)
 from nextgis_connect.legacy.tree_widget.item import QNGWResourceItem
 from nextgis_connect.legacy.tree_widget.model import QNGWResourceTreeModel
 from nextgis_connect.platform.logging import logger
@@ -1292,7 +1295,7 @@ class QgisResourceBatchImporter(QObject):
         connections_manager = NgwConnectionsManager()
         connection = connections_manager.connection(raster_layer.connection_id)
         assert connection is not None
-        if connection.method not in ("", "Basic"):
+        if not supports_cog(connection):
             self.__skipped_resources.add(raster_layer.resource_id)
 
             user_message = self.tr(

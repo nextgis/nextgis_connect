@@ -195,6 +195,9 @@ from nextgis_connect.legacy.ngw_connection.application.connection_switcher impor
 from nextgis_connect.legacy.ngw_connection.application.connections_manager import (
     NgwConnectionsManager,
 )
+from nextgis_connect.legacy.ngw_connection.application.nextgis_auth import (
+    supports_cog,
+)
 from nextgis_connect.legacy.ngw_connection.domain.connection import (
     NgwConnection,
 )
@@ -4167,7 +4170,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             raise NgwError(code=ErrorCode.UnsupportedRasterType)
 
         connection = self.__ngw_connection(ngw_layer)
-        if connection.method not in ("", "Basic"):
+        if not supports_cog(connection):
             raise NgConnectError(
                 f"Raster layer {ngw_layer.resource_id} uses OAuth connection",
                 user_message=self.tr(
