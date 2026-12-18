@@ -232,6 +232,10 @@ from nextgis_connect.legacy.shell.presentation.dock.promo_banner import (
 from nextgis_connect.legacy.shell.presentation.dock.resource_delete_confirmation_dialog import (
     ResourceDeleteConfirmationDialog,
 )
+from nextgis_connect.legacy.shell.presentation.dock.upload_crs_confirmation import (
+    confirm_upload_crs,
+    layers_of_nodes,
+)
 from nextgis_connect.legacy.tree_widget import (
     QNGWResourceItem,
     QNGWResourceTreeModel,
@@ -3898,6 +3902,15 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         create_webmap = create_webmap_checkbox.isChecked()
         settings.create_webmap_when_uploading_project = create_webmap
 
+        if not self.__confirm_upload_crs(
+            ngw_current_index,
+            [
+                node.layer()
+                for node in QgsProject.instance().layerTreeRoot().findLayers()
+            ],
+        ):
+            return
+
         self.qgis_proj_import_response = (
             self.resource_model.uploadProjectResources(
                 project_name,
@@ -3938,6 +3951,11 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             qgs_layer_tree_nodes = [current_node]
 
         qgs_layer_tree_nodes = [node.clone() for node in qgs_layer_tree_nodes]
+
+        if not self.__confirm_upload_crs(
+            ngw_current_index, layers_of_nodes(qgs_layer_tree_nodes)
+        ):
+            return
 
         self.import_layer_response = self.resource_model.uploadResourcesList(
             qgs_layer_tree_nodes, ngw_current_index, self.iface
@@ -4244,10 +4262,28 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             return
 
         if isinstance(qgs_map_layer, QgsVectorLayer):
+            if not self.__confirm_upload_crs(index, [qgs_map_layer]):
+                return
             self.resource_model.updateNGWVectorLayer(index, qgs_map_layer)
 
         if isinstance(qgs_map_layer, QgsRasterLayer):
             self.resource_model.updateNGWRasterLayer(index, qgs_map_layer)
+
+    def __confirm_upload_crs(
+        self, ngw_index: QModelIndex, layers: List[Optional[QgsMapLayer]]
+    ) -> bool:
+        """Ask about layers whose CRS the Web GIS does not have."""
+        if not ngw_index.isValid():
+            ngw_index = self.resource_model.index(0, 0, ngw_index)
+        ngw_resource = ngw_index.data(QNGWResourceItem.NGWResourceRole)
+        if ngw_resource is None:
+            return True
+
+        return confirm_upload_crs(
+            self.iface.mainWindow(),
+            ngw_resource.res_factory.connection,
+            layers,
+        )
 
     def __confirm_resource_overwrite(
         self,

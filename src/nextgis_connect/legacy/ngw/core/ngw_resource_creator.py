@@ -30,6 +30,7 @@ from .ngw_ogcf_service import NGWOgcfService
 from .ngw_qgis_style import NGWQGISVectorStyle
 from .ngw_raster_layer import NGWRasterLayer
 from .ngw_resource import NGWResource
+from .ngw_srs import WEB_MERCATOR_SRS_ID
 from .ngw_tileset import NGWTileset
 from .ngw_vector_layer import NGWVectorLayer
 from .ngw_wfs_service import NGWWfsService
@@ -166,6 +167,7 @@ class ResourceCreator:
         create_callback,
         metadata: Optional[Dict[str, str]] = None,
         feedback: Optional[QgsFeedback] = None,
+        srs_id: int = WEB_MERCATOR_SRS_ID,
     ) -> NGWVectorLayer:
         connection = parent_ngw_resource.res_factory.connection
 
@@ -186,7 +188,7 @@ class ResourceCreator:
                 display_name=layer_name,
             ),
             vector_layer=dict(
-                srs=dict(id=3857),
+                srs=dict(id=srs_id),
                 source=vector_file_desc,
                 fix_errors="LOSSY",
                 skip_errors=True,
@@ -223,6 +225,7 @@ class ResourceCreator:
         create_callback,
         metadata: Optional[Dict[str, str]] = None,
         feedback: Optional[QgsFeedback] = None,
+        srs_id: int = WEB_MERCATOR_SRS_ID,
     ):
         connection = parent_ngw_resource.res_factory.connection
 
@@ -240,7 +243,7 @@ class ResourceCreator:
                 display_name=layer_name,
             ),
             raster_layer=dict(
-                srs=dict(id=3857), source=raster_file_desc, cog=upload_as_cog
+                srs=dict(id=srs_id), source=raster_file_desc, cog=upload_as_cog
             ),
         )
         ResourceCreator._add_metadata(params, metadata)

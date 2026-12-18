@@ -46,6 +46,10 @@ from nextgis_connect.legacy.ngw.core.ngw_resource_creator import (
 from nextgis_connect.legacy.ngw.core.ngw_resource_factory import (
     NGWResourceFactory,
 )
+from nextgis_connect.legacy.ngw.core.ngw_srs import (
+    WEB_MERCATOR_SRS_ID,
+    find_srs_id,
+)
 from nextgis_connect.legacy.ngw.core.ngw_tileset import NGWTileset
 from nextgis_connect.legacy.ngw.core.ngw_vector_layer import NGWVectorLayer
 from nextgis_connect.legacy.ngw.core.ngw_webmap import (
@@ -249,6 +253,9 @@ class QGISResourceJob(NGWResourceModelJob):
         self._lookup_tables_id = {}
         self._groups = {}
 
+        # Read in the main thread when the job is created
+        self._upload_in_source_crs = NgConnectSettings().upload_in_source_crs
+
     def _layer_status(self, layer_name, status):
         self.statusChanged.emit(f""""{layer_name}" - {status}""")
 
@@ -257,6 +264,26 @@ class QGISResourceJob(NGWResourceModelJob):
             return
 
         raise NgConnectError("Request was canceled")
+
+    def _upload_srs(
+        self,
+        crs: QgsCoordinateReferenceSystem,
+        connection: QgsNgwConnection,
+        layer_name: str,
+    ) -> Tuple[int, QgsCoordinateReferenceSystem]:
+        """Choose the Web GIS system a layer is uploaded in.
+
+        By default every layer is uploaded in EPSG:3857. When the user
+        chose to keep the CRS of layers, a layer keeps it if the Web GIS
+        has it. The user was asked before the upload what to do with the
+        other layers, and agreed to EPSG:3857.
+        """
+        srs_id = WEB_MERCATOR_SRS_ID
+        if self._upload_in_source_crs:
+            srs_id = find_srs_id(connection, crs) or WEB_MERCATOR_SRS_ID
+
+        logger.debug(f'Layer "{layer_name}" is uploaded with SRS id {srs_id}')
+        return srs_id, QgsCoordinateReferenceSystem.fromEpsgId(srs_id)
 
     def isSuitableLayer(self, qgs_map_layer: QgsMapLayer):
         layer_type = qgs_map_layer.type()
@@ -615,6 +642,12 @@ class QGISResourceJob(NGWResourceModelJob):
                 QgsApplication.translate("QGISResourceJob", "creating"),
             )
 
+        srs_id, _ = self._upload_srs(
+            qgs_raster_layer.crs(),
+            ngw_parent_resource.connection,
+            qgs_raster_layer.name(),
+        )
+
         is_converted, filepath = self.prepareImportRasterFile(qgs_raster_layer)
 
         ngw_raster_layer = ResourceCreator.create_raster_layer(
@@ -628,6 +661,7 @@ class QGISResourceJob(NGWResourceModelJob):
                 qgs_raster_layer
             ),
             feedback=self._feedback,
+            srs_id=srs_id,
         )
         self._raise_if_canceled()
 
@@ -701,8 +735,13 @@ class QGISResourceJob(NGWResourceModelJob):
             )
             return None
 
+        srs_id, destination_crs = self._upload_srs(
+            qgs_vector_layer.sourceCrs(),
+            ngw_parent_resource.connection,
+            qgs_vector_layer.name(),
+        )
         filepath, old_fid_name, _ = self.prepareImportVectorFile(
-            qgs_vector_layer
+            qgs_vector_layer, destination_crs
         )
         if filepath is None:
             self.errorOccurred.emit(
@@ -723,6 +762,7 @@ class QGISResourceJob(NGWResourceModelJob):
                 qgs_vector_layer
             ),
             feedback=self._feedback,
+            srs_id=srs_id,
         )
         self._raise_if_canceled()
 
@@ -822,13 +862,19 @@ class QGISResourceJob(NGWResourceModelJob):
 
         return ngw_vector_layer
 
-    def prepareImportVectorFile(self, qgs_vector_layer):
+    def prepareImportVectorFile(
+        self,
+        qgs_vector_layer,
+        destination_crs: Optional[QgsCoordinateReferenceSystem] = None,
+    ):
         self._layer_status(
             qgs_vector_layer.name(),
             QgsApplication.translate("QGISResourceJob", "preparing"),
         )
 
-        gpkg_path, old_fid_name = self.prepareAsGPKG(qgs_vector_layer)
+        gpkg_path, old_fid_name = self.prepareAsGPKG(
+            qgs_vector_layer, destination_crs
+        )
         return gpkg_path, old_fid_name, qgs_vector_layer
 
     def prepareImportRasterFile(
@@ -1040,14 +1086,20 @@ class QGISResourceJob(NGWResourceModelJob):
         return geometry_type
 
     def prepareAsGPKG(
-        self, qgs_vector_layer: QgsVectorLayer
+        self,
+        qgs_vector_layer: QgsVectorLayer,
+        destination_crs: Optional[QgsCoordinateReferenceSystem] = None,
     ) -> Tuple[str, Optional[str]]:
         tmp_gpkg_fd, tmp_gpkg_path = tempfile.mkstemp(suffix=".gpkg")
         os.close(tmp_gpkg_fd)
         Path(tmp_gpkg_path).unlink(missing_ok=True)
 
         source_srs = qgs_vector_layer.sourceCrs()
-        destination_srs = QgsCoordinateReferenceSystem.fromEpsgId(3857)
+        destination_srs = (
+            destination_crs
+            if destination_crs is not None and destination_crs.isValid()
+            else QgsCoordinateReferenceSystem.fromEpsgId(WEB_MERCATOR_SRS_ID)
+        )
 
         project = QgsProject.instance()
         assert project is not None
@@ -2257,8 +2309,13 @@ class NGWUpdateVectorLayer(QGISResourceJob):
                 f"Vector layer '{self.qgis_layer.name()}' has no suitable geometry"
             )
 
+        srs_id, destination_crs = self._upload_srs(
+            self.qgis_layer.sourceCrs(),
+            self.ngw_layer.res_factory.connection,
+            self.qgis_layer.name(),
+        )
         filepath, old_fid_name, _ = self.prepareImportVectorFile(
-            self.qgis_layer
+            self.qgis_layer, destination_crs
         )
         self._raise_if_canceled()
         if filepath is None:
@@ -2280,7 +2337,7 @@ class NGWUpdateVectorLayer(QGISResourceJob):
         params = dict(
             resource=dict(),
             vector_layer=dict(
-                srs=dict(id=3857),
+                srs=dict(id=srs_id),
                 source=vector_file_desc,
                 fix_errors="LOSSY",
                 skip_errors=True,

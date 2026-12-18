@@ -181,6 +181,24 @@ class NgConnectOptionsPageWidget(QgsOptionsPageWidget):
             settings.open_web_map_after_creation
         )
 
+        upload_crs_combobox = cast(QComboBox, self.__widget.uploadCrsComboBox)
+        upload_crs_combobox.addItem(
+            self.tr("Convert layers to EPSG:3857 (Web Mercator)"), False
+        )
+        upload_crs_combobox.addItem(
+            self.tr("Keep the coordinate reference system of layers"), True
+        )
+        upload_crs_combobox.setToolTip(
+            self.tr(
+                "When the Web GIS does not have the coordinate reference "
+                "system of a layer, you will be asked whether to cancel the "
+                "upload or to convert the layer to EPSG:3857."
+            )
+        )
+        upload_crs_combobox.setCurrentIndex(
+            1 if settings.upload_in_source_crs else 0
+        )
+
     def __init_search_settings(self, settings: NgConnectSettings) -> None:
         self.__widget.metadataKeysLineEdit.setText(
             ", ".join(settings.search.metadata_keys)
@@ -367,6 +385,9 @@ class NgConnectOptionsPageWidget(QgsOptionsPageWidget):
         )
         settings.open_web_map_after_creation = (
             self.__widget.openWebMapAfterCreationCheckBox.isChecked()
+        )
+        settings.upload_in_source_crs = bool(
+            cast(QComboBox, self.__widget.uploadCrsComboBox).currentData()
         )
 
     def __save_search_settings(self, settings: NgConnectSettings) -> None:
