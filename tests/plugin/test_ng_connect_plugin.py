@@ -14,10 +14,12 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 import qgis.utils
+from qgis.PyQt.QtCore import QCoreApplication, QObject, QThread, pyqtSlot
 from qgis.utils import updateAvailablePlugins
 
 import nextgis_connect
@@ -28,8 +30,51 @@ from nextgis_connect.legacy.settings.ng_connect_settings import (
     NgConnectSettings,
 )
 from nextgis_connect.platform.qgis.compat import parse_version
+from nextgis_connect.plugin.plugin import NgConnectPlugin
+from nextgis_connect.plugin.plugin_container import PluginContainer
 from nextgis_connect.shared.constants import PACKAGE_NAME
 from tests.ng_connect_testcase import NgConnectTestCase, TestConnection
+
+
+def test_synchronization_runs_on_service_thread(qgis_iface) -> None:
+    calls = []
+
+    class Service(QObject):
+        @pyqtSlot(name="disableSynchronization")
+        def disable_synchronization(self) -> None:
+            calls.append(("disable", QThread.currentThread()))
+
+        @pyqtSlot(name="enableSynchronization")
+        def enable_synchronization(self) -> None:
+            calls.append(("enable", QThread.currentThread()))
+
+        @pyqtSlot(name="synchronizeLayers")
+        def synchronize_layers(self) -> None:
+            calls.append(("sync", QThread.currentThread()))
+
+    service = Service()
+    owner = service.thread()
+    plugin = NgConnectPlugin(qgis_iface)
+    container = object.__new__(PluginContainer)
+    container._PluginContainer__detached_editing = service
+    plugin._container = container
+
+    def toggle() -> None:
+        plugin.disable_synchronization()
+        plugin.enable_synchronization()
+
+    toggle()
+    assert calls == [("disable", owner), ("enable", owner)]
+    QCoreApplication.sendPostedEvents(service)
+    expected = [("disable", owner), ("enable", owner), ("sync", owner)]
+    assert calls == expected
+    calls.clear()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(toggle).result(timeout=5)
+    assert calls == []
+    QCoreApplication.sendPostedEvents(service)
+    assert calls == expected
 
 
 class TestNgConnectPlugin(NgConnectTestCase):

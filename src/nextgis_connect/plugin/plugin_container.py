@@ -265,23 +265,28 @@ class PluginContainer:
 
     def synchronize_layers(self) -> None:
         """Schedule detached layer synchronization."""
-        assert self.__detached_editing is not None
         QMetaObject.invokeMethod(
-            self.__detached_editing,
+            self.detached_editing,
             "synchronizeLayers",
             Qt.ConnectionType.QueuedConnection,
         )
 
     def enable_synchronization(self) -> None:
         """Enable detached layer synchronization."""
-        assert self.__detached_editing is not None
-        self.__detached_editing.enable_synchronization()
+        QMetaObject.invokeMethod(
+            self.detached_editing,
+            "enableSynchronization",
+            Qt.ConnectionType.AutoConnection,
+        )
         self.synchronize_layers()
 
     def disable_synchronization(self) -> None:
         """Disable detached layer synchronization."""
-        assert self.__detached_editing is not None
-        self.__detached_editing.disable_synchronization()
+        QMetaObject.invokeMethod(
+            self.detached_editing,
+            "disableSynchronization",
+            Qt.ConnectionType.AutoConnection,
+        )
 
     def __init_connections(self) -> None:
         initialize_connections()

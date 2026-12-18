@@ -18,12 +18,7 @@ from typing import Optional
 
 from qgis.core import QgsTaskManager
 from qgis.gui import QgisInterface
-from qgis.PyQt.QtCore import (
-    QAbstractItemModel,
-    QItemSelectionModel,
-    QMetaObject,
-    Qt,
-)
+from qgis.PyQt.QtCore import QAbstractItemModel, QItemSelectionModel
 from qgis.PyQt.QtWidgets import QToolBar
 
 from nextgis_connect.legacy.detached_editing.detached_editing import (
@@ -135,17 +130,12 @@ class NgConnectPlugin(NgConnectInterface):
 
     def synchronize_layers(self) -> None:
         """Schedule detached layer synchronization."""
-        QMetaObject.invokeMethod(
-            self.detached_editing,
-            "synchronizeLayers",
-            Qt.ConnectionType.QueuedConnection,
-        )
+        self.container.synchronize_layers()
 
     def enable_synchronization(self) -> None:
         """Enable detached layer synchronization."""
-        self.detached_editing.enable_synchronization()
-        self.synchronize_layers()
+        self.container.enable_synchronization()
 
     def disable_synchronization(self) -> None:
         """Disable detached layer synchronization."""
-        self.detached_editing.disable_synchronization()
+        self.container.disable_synchronization()
