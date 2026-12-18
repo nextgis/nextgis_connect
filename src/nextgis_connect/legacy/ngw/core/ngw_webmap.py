@@ -19,15 +19,39 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 from qgis.core import (
     QgsCoordinateReferenceSystem,
+    QgsEllipsoidUtils,
     QgsFeedback,
     QgsRectangle,
     QgsReferencedRectangle,
 )
 
 from nextgis_connect.legacy.ngw.core.ngw_group_resource import NGWGroupResource
+from nextgis_connect.platform.logging import logger
+from nextgis_connect.platform.qgis.errors import NgConnectError
 from nextgis_connect.platform.qgis.extent_calculator import ExtentCalculator
 
+from .ngw_error import NGWError
 from .ngw_resource import NGWResource
+
+
+def _measurement_ellipsoid(acronym: str) -> Optional[str]:
+    if not acronym.startswith("PARAMETER:"):
+        return acronym or None
+
+    axes = QgsEllipsoidUtils.ellipsoidParameters(acronym)
+    if not axes.valid:
+        return acronym
+
+    # Allow WKT rounding without merging ellipsoids with close minor axes.
+    tolerance_m = 1e-6
+    matches = {
+        definition.acronym
+        for definition in QgsEllipsoidUtils.definitions()
+        if abs(definition.parameters.semiMajor - axes.semiMajor) <= tolerance_m
+        and abs(definition.parameters.semiMinor - axes.semiMinor)
+        <= tolerance_m
+    }
+    return next(iter(matches)) if len(matches) == 1 else acronym
 
 
 class NGWWebMap(NGWResource):
@@ -80,6 +104,30 @@ class NGWWebMap(NGWResource):
     @property
     def draw_order_enabled(self) -> bool:
         return bool(self._json[self.type_id].get("draw_order_enabled"))
+
+    def fetch_measurement_ellipsoid(self) -> Optional[str]:
+        """Resolve the map's measurement SRS without assuming an EPSG ID."""
+        reference = self._json[self.type_id].get("measure_srs")
+        if not isinstance(reference, dict):
+            return None
+        srs_id = reference.get("id")
+        if not isinstance(srs_id, int):
+            return None
+        try:
+            definition = self.connection.get(
+                f"/api/component/spatial_ref_sys/{srs_id}"
+            )
+        except (NgConnectError, NGWError):
+            logger.warning(f"Could not fetch measurement SRS {srs_id}")
+            return None
+
+        wkt = definition.get("wkt") if isinstance(definition, dict) else None
+        if not isinstance(wkt, str) or not wkt:
+            return None
+        crs = QgsCoordinateReferenceSystem.fromWkt(wkt)
+        if not crs.isValid():
+            return None
+        return _measurement_ellipsoid(crs.ellipsoidAcronym())
 
     @staticmethod
     def to_webmap_extent(

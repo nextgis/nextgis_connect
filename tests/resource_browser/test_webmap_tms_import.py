@@ -16,8 +16,13 @@
 
 from unittest import mock
 
+from qgis.core import QgsCoordinateReferenceSystem, QgsProject
+
 from nextgis_connect.features.resource_browser.domain import (
     ResourceImportExtent,
+)
+from nextgis_connect.features.resource_browser.infrastructure.qgis_resource_batch_import import (
+    QgisResourceBatchImporter,
 )
 from nextgis_connect.legacy.ngw.core import NGWWebMap
 from nextgis_connect.legacy.ngw.core.ngw_webmap import NGWWebMapGroup
@@ -173,6 +178,78 @@ def _webmap_resource_json_like_map_18() -> dict:
 
 
 class TestWebMapTmsImport:
+    def test_recognizes_krassowsky_without_ellipsoid_id(
+        self, qgis_app
+    ) -> None:
+        data = _webmap_resource_json()
+        data["webmap"]["measure_srs"] = {"id": 990002}
+        factory = mock.Mock()
+        factory.connection.get.return_value = {
+            "wkt": (
+                'PROJCRS["Pulkovo 1942 / MSK23 zone 2",'
+                'BASEGEOGCRS["Pulkovo 1942",DATUM["Pulkovo 1942",'
+                'ELLIPSOID["Krassowsky 1940",6378245,298.3,LENGTHUNIT["metre",1]]],'
+                'ID["EPSG",4200]],CONVERSION["MSK23 zone 2",'
+                'METHOD["Transverse Mercator"],'
+                'PARAMETER["Latitude of natural origin",0.1],'
+                'PARAMETER["Longitude of natural origin",40.9833333333333],'
+                'PARAMETER["Scale factor at natural origin",1],'
+                'PARAMETER["False easting",2300000],'
+                'PARAMETER["False northing",-4500000]],CS[Cartesian,2],'
+                'AXIS["northing (X)",north],AXIS["easting (Y)",east],'
+                'LENGTHUNIT["metre",1]]'
+            )
+        }
+        webmap = NGWWebMap(factory, data)
+        assert webmap.fetch_measurement_ellipsoid() == "EPSG:7024"
+
+    def test_preserves_custom_minor_axis(self, qgis_app) -> None:
+        data = _webmap_resource_json()
+        data["webmap"]["measure_srs"] = {"id": 990003}
+        factory = mock.Mock()
+        wkt = (
+            'GEOGCS["Custom",DATUM["Custom",SPHEROID["Custom",6378245,298.315]],'
+            'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
+        )
+        factory.connection.get.return_value = {"wkt": wkt}
+        webmap = NGWWebMap(factory, data)
+        expected = QgsCoordinateReferenceSystem.fromWkt(wkt).ellipsoidAcronym()
+        assert expected.startswith("PARAMETER:")
+        assert webmap.fetch_measurement_ellipsoid() == expected
+
+    def test_measurement_srs_uses_server_definition(self, qgis_app) -> None:
+        data = _webmap_resource_json()
+        data["webmap"]["measure_srs"] = {"id": 990001}
+        data["webmap"]["root_item"]["children"] = []
+        factory = mock.Mock()
+        crs = QgsCoordinateReferenceSystem.fromEpsgId(4269)
+        factory.connection.get.return_value = {"wkt": crs.toWkt()}
+        webmap = NGWWebMap(factory, data)
+        project = QgsProject()
+        project.setCrs(QgsCoordinateReferenceSystem.fromEpsgId(3857))
+        index = mock.Mock()
+        index.data.return_value = webmap
+        importer = QgisResourceBatchImporter.__new__(QgisResourceBatchImporter)
+        importer._QgisResourceBatchImporter__indices = [index]
+        importer._QgisResourceBatchImporter__project = project
+        importer._QgisResourceBatchImporter__is_mass_adding = True
+        importer._QgisResourceBatchImporter__insert_group = mock.Mock()
+        importer._QgisResourceBatchImporter__insertion_stack = [mock.Mock()]
+        importer._QgisResourceBatchImporter__add_webmap_basemaps = mock.Mock()
+        importer._QgisResourceBatchImporter__extent_coordinator = mock.Mock()
+        importer._QgisResourceBatchImporter__add_webmap(index)
+        factory.connection.get.assert_called_once_with(
+            "/api/component/spatial_ref_sys/990001"
+        )
+        assert project.ellipsoid() == "EPSG:7019"
+        assert project.crs().authid() == "EPSG:3857"
+
+    def test_missing_measurement_srs_skips_request(self, qgis_app) -> None:
+        factory = mock.Mock()
+        webmap = NGWWebMap(factory, _webmap_resource_json())
+        assert webmap.fetch_measurement_ellipsoid() is None
+        factory.connection.get.assert_not_called()
+
     def test_reads_group_enabled(self, qgis_app) -> None:
         del qgis_app
         webmap = NGWWebMap(mock.Mock(), _webmap_resource_json())

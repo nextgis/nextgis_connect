@@ -593,6 +593,11 @@ class QgisResourceBatchImporter(QObject):
 
         self.__add_webmap_basemaps(webmap_resource)
 
+        if self.__indices == [webmap_index]:
+            ellipsoid = webmap_resource.fetch_measurement_ellipsoid()
+            if ellipsoid:
+                self.__project.setEllipsoid(ellipsoid)
+
         qgs_group.setExpanded(True)
 
         self.__insertion_stack.pop()

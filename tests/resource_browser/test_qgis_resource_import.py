@@ -570,6 +570,7 @@ class TestQgisResourceLayerImporter:
         del qgis_app
         project = QgsProject.instance()
         project.clear()
+        project.setCrs(QgsCoordinateReferenceSystem.fromEpsgId(3857))
         parent = QObject()
         extent_applicator = mock.Mock(spec=QgisLayerSourceExtentApplicator)
         referenced_extent = QgsReferencedRectangle(
@@ -602,11 +603,13 @@ class TestQgisResourceLayerImporter:
                 ResourceImportMode.TMS,
                 source,
                 source_extent=source_extent,
+                measurement_ellipsoid="EPSG:7019",
             ),
             QgisLayerImportTarget(project.layerTreeRoot(), 0),
         )
 
         imported_layer = next(iter(project.mapLayers().values()))
+        assert project.ellipsoid() == "EPSG:7019"
         extent_applicator.create_import_extent.assert_called_once_with(
             source_extent,
         )

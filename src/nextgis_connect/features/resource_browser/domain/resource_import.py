@@ -74,3 +74,4 @@ class ResourceImportRequest:
     styles: Tuple[ResourceImportStyle, ...] = ()
     default_style_name: Optional[str] = None
     source_extent: Optional[ResourceImportExtent] = None
+    measurement_ellipsoid: Optional[str] = None

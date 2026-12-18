@@ -407,6 +407,8 @@ class QgisResourceLayerImporter(QObject):
 
             self._validate_target(target)
             registered_layer = self._insert_layer(layer, target)
+            if request.measurement_ellipsoid:
+                self._project.setEllipsoid(request.measurement_ellipsoid)
             if (
                 source_extent is not None
                 and self._canvas_extent_applicator is not None

@@ -3205,6 +3205,11 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
             styles=configuration.styles,
             default_style_name=configuration.default_style_name,
             source_extent=configuration.source_extent,
+            measurement_ellipsoid=(
+                resource.fetch_measurement_ellipsoid()
+                if isinstance(resource, NGWWebMap)
+                else None
+            ),
         )
         self.__resource_layer_importer.import_resource(request, target)
 

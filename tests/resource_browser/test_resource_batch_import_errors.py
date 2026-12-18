@@ -200,7 +200,9 @@ def test_webmap_applies_valid_basemap_background_color(
     webmap_index = mock.Mock()
     webmap_index.data.return_value = webmap
 
-    _webmap_importer()._QgisResourceBatchImporter__add_webmap(webmap_index)
+    importer = _webmap_importer()
+    importer._QgisResourceBatchImporter__indices = [webmap_index]
+    importer._QgisResourceBatchImporter__add_webmap(webmap_index)
 
     if expected_color is None:
         canvas.setCanvasColor.assert_not_called()
