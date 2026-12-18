@@ -39,7 +39,7 @@ about[ru]=NextGIS Connect превращает QGIS в многопользов�
 	NextGIS Web на GitHub: https://github.com/nextgis/nextgisweb
 
 	Связаться с нами: https://nextgis.ru/contact
-version=4.2.4
+version=4.2.5
 author=NextGIS
 email=info@nextgis.com
 
@@ -55,6 +55,12 @@ experimental=False
 deprecated=False
 
 changelog=
+	4.2.5
+		- Restored missing COG authentication references from matching Web GIS connections
+		- Fixed duplicate journal entries after consecutive editing sessions
+		- Moved synchronization controls to the detached editing service thread
+		- Set the project ellipsoid from the Web Map measurement SRS
+		! Supported NGW versions: 5.4.0 - 5.7.0
 	4.2.4
 		- Updated localized banner content and links
 		! Supported NGW versions: 5.4.0 - 5.7.0
