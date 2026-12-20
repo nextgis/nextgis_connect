@@ -17,7 +17,7 @@
 from pathlib import Path
 from typing import ClassVar, List, Optional, cast
 
-from qgis.core import Qgis, QgsApplication
+from qgis.core import Qgis
 from qgis.gui import (
     QgsMessageBar,
     QgsOptionsPageWidget,
@@ -305,17 +305,11 @@ class NgConnectOptionsPageWidget(QgsOptionsPageWidget):
 
         self.__current_connection = new_connection
 
-        method = ""
-        if self.__current_connection is not None:
-            method = QgsApplication.authManager().configAuthMethodKey(
-                self.__current_connection.auth_config_id
-            )
-
-        # If method is NextGIS tree will be automatically updated on apply
-        if self.__need_reinit and method != "NextGIS":
+        if self.__need_reinit:
             # TODO (ivanbarsukov): refactoring
             dock = iface.mainWindow().findChild(NgConnectDock, "NGConnectDock")  # type: ignore
-            dock.reinit_tree(force=True)
+            if dock is not None:
+                dock.reinit_tree(force=True)
 
         self.__need_reinit = False
 

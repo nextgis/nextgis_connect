@@ -14,13 +14,42 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
-from qgis.core import QgsSettings
+from unittest.mock import MagicMock, patch
+
+from qgis.core import QgsApplication, QgsSettings
 from qgis.PyQt.QtCore import QSettings
 
 from nextgis_connect.legacy.settings.ng_connect_settings import (
     NgConnectSettings,
 )
 from nextgis_connect.shared.constants import PLUGIN_SETTINGS_GROUP
+
+
+def test_switch_to_nextgis_account_refreshes_tree_once() -> None:
+    from nextgis_connect.legacy.settings.ui import (
+        ng_connect_settings_page as settings,
+    )
+
+    page = MagicMock()
+    page._NgConnectOptionsPageWidget__need_reinit = False
+    url = "https://example.nextgis.com/"
+    page._NgConnectOptionsPageWidget__current_connection = (
+        settings.NgwConnection("id", "Example", url, "basic01")
+    )
+    manager = page._NgConnectOptionsPageWidget__connections_manager
+    manager.current_connection = settings.NgwConnection(
+        "id", "Example", url, "NextGIS"
+    )
+    widget = settings.NgConnectOptionsPageWidget
+    save = widget._NgConnectOptionsPageWidget__save_current_connection
+    with patch.object(settings, "iface") as iface, patch.object(
+        QgsApplication, "authManager"
+    ) as auth_manager:
+        auth_manager.return_value.configAuthMethodKey.return_value = "NextGIS"
+        dock = iface.mainWindow.return_value.findChild.return_value
+        save(page)
+        save(page)
+        dock.reinit_tree.assert_called_once_with(force=True)
 
 
 def test_migration_removes_obsolete_uploading_settings(
