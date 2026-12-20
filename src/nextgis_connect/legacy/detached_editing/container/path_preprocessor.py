@@ -53,7 +53,9 @@ from nextgis_connect.legacy.ngw_connection.application.nextgis_auth import (
     supports_cog,
 )
 from nextgis_connect.platform.logging import logger
+from nextgis_connect.platform.storage.models import LayerKey
 from nextgis_connect.platform.storage.path_resolver import StoragePathResolver
+from nextgis_connect.platform.storage.storage_key import StorageKeyFactory
 
 _COG_SOURCE = re.compile(
     r"/vsicurl/(?P<server>https?://[A-Za-z0-9._:-]+(?:/[\w.-]+)*)"
@@ -218,9 +220,27 @@ class DetachedEditingPathPreprocessor(QObject):
         layer_key = DetachedStorageServiceFactory.create().layer_key_for_path(
             source_path
         )
-        if layer_key is None:
-            return None, None
-        return layer_key.instance_uuid, layer_key.resource_id
+        if layer_key is not None:
+            return layer_key.instance_uuid, layer_key.resource_id
+
+        # A project copied from another profile has no local index entry.
+        # Match the entire stored digest before contacting any Web GIS.
+        resource_id = int(source_path.stem)
+        digest = source_path.parent.name.lower()
+        domains = {
+            connection.domain_uuid
+            for connection in NgwConnectionsManager().connections
+        }
+        matches = []
+        for domain in domains:
+            key = StorageKeyFactory.layer_container(
+                LayerKey(domain, resource_id)
+            )
+            if key.digest.startswith(digest):
+                matches.append(domain)
+        if len(matches) == 1:
+            return matches[0], resource_id
+        return None, None
 
     def _is_indexed_storage_path(self, source_path: PurePath) -> bool:
         return StoragePathResolver.is_indexed_storage_path(source_path)

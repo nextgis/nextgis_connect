@@ -550,6 +550,38 @@ class TestPathPreprocessor(NgConnectTestCase):
     @patch(
         "nextgis_connect.legacy.detached_editing.container.path_preprocessor.QgsNgwConnection"
     )
+    def test_indexed_path_from_another_profile_without_local_entry(
+        self, connection_mock: MagicMock, factory_mock: MagicMock
+    ) -> None:
+        resource = self.resource(TestData.Points)
+        connection = self.connection(TestConnection.SandboxGuest)
+        factory_mock.return_value.get_resource.return_value = resource
+        connection_mock.return_value.get.return_value = {
+            "data": {"write": False, "read": True}
+        }
+        storage = self._storage_service()
+        local_path = storage.container_path(
+            connection.domain_uuid, resource.resource_id
+        )
+        source = "../../Users/user/NGConnect/" + "/".join(
+            local_path.parts[-3:]
+        )
+        self.assertIsNone(storage.layer_key_for_path(Path(source)))
+        unrelated = source.replace(local_path.name, "999999.gpkg")
+        self.assertEqual(self._path_preprocessor(unrelated), unrelated)
+        connection_mock.return_value.get.assert_not_called()
+        resolver = QgsPathResolver(QgsProject.instance().fileName())
+        resolved = resolver.readPath(source)
+        self.assertEqual(Path(resolved), local_path)
+        self.assertTrue(local_path.is_file())
+        self.assertIsNotNone(storage.layer_key_for_path(local_path))
+
+    @patch(
+        "nextgis_connect.legacy.detached_editing.container.path_preprocessor.NGWResourceFactory"
+    )
+    @patch(
+        "nextgis_connect.legacy.detached_editing.container.path_preprocessor.QgsNgwConnection"
+    )
     def test_not_existed(
         self, connection_mock: MagicMock, factory_mock: MagicMock
     ) -> None:
