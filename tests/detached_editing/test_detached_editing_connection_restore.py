@@ -321,6 +321,36 @@ class TestDetachedEditingConnectionRestore(NgConnectTestCase):
         self.assertIsNone(restored_path)
         container.set_edit_allowed.assert_called_once_with(False)
 
+    def test_connection_update_reopens_invalid_layer_at_same_path(
+        self,
+    ) -> None:
+        connection = NgwConnection(
+            "current-id", "Current", "https://current.nextgis.com/", None
+        )
+        path = self.create_temp_dir("-Cache") / "123.gpkg"
+        layer = QgsVectorLayer(str(path), "missing", "ogr")
+        self.assertFalse(layer.isValid())
+        layer.setCustomProperty("ngw_instance_id", connection.domain_uuid)
+        layer.setCustomProperty("ngw_resource_id", "123")
+        editing = DetachedEditing.__new__(DetachedEditing)
+        editing._DetachedEditing__containers_by_layer_id = {}
+        editing._DetachedEditing__restored_container_path = lambda *_: path
+        editing._DetachedEditing__prepare_connection_container = lambda *_: (
+            True,
+            False,
+        )
+        restore = MagicMock()
+        editing._DetachedEditing__restore_layer_source = restore
+        editing._DetachedEditing__setup_layer = lambda _: False
+        with patch(
+            "nextgis_connect.legacy.detached_editing.utils.is_ngw_container",
+            return_value=True,
+        ):
+            editing._DetachedEditing__handle_connection_updated_for_layer(
+                layer, connection, False
+            )
+        restore.assert_called_once_with(layer, path)
+
     def test_missing_container_is_restored_to_connection_cache_path(
         self,
     ) -> None:

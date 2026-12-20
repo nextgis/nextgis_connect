@@ -574,6 +574,7 @@ class DetachedEditing(QObject):
 
         if (
             is_new
+            or not layer.isValid()
             or container_was_created
             or container_path != source_container_path
         ):

@@ -15,6 +15,7 @@
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
 import shutil
+import sqlite3
 import unittest
 import uuid
 from pathlib import Path
@@ -45,6 +46,7 @@ from nextgis_connect.legacy.detached_editing.container.path_preprocessor import 
 from nextgis_connect.legacy.detached_editing.utils import (
     container_changes,
     container_metadata,
+    is_ngw_container,
 )
 from nextgis_connect.legacy.ngw_connection import NgwConnection
 from nextgis_connect.legacy.settings.ng_connect_settings import (
@@ -243,6 +245,35 @@ class TestPathPreprocessor(NgConnectTestCase):
             temp_file.touch()
             self.assertEqual(QgsPathResolver().readPath(source), source)
             self._assert_no_error_emitted()
+
+    @mock_container(TestData.Points)
+    def test_retry_cached_geopackage_open(
+        self, container_mock: MagicMock, qgs_layer: QgsVectorLayer
+    ) -> None:
+        self._move_container(container_mock)
+        path = container_mock.path
+        connection = self.connection(TestConnection.SandboxGuest)
+        source = f"/old/{connection.domain_uuid}/{path.name}"
+        connect = sqlite3.connect
+        failed = False
+
+        def open_database(database, **kwargs):
+            nonlocal failed
+            if path.name in str(database) and not failed:
+                failed = True
+                raise sqlite3.OperationalError("unable to open database file")
+            return connect(database, **kwargs)
+
+        with patch.object(sqlite3, "connect", side_effect=open_database):
+            restored = self._path_preprocessor(source)
+        self.assertTrue(failed)
+        self.assertEqual(restored, str(path))
+
+    def test_missing_layer_probe_does_not_create_database(self) -> None:
+        path = self.project_directory / "missing.gpkg"
+        layer = QgsVectorLayer(str(path), "missing", "ogr")
+        self.assertFalse(is_ngw_container(layer, check_metadata=True))
+        self.assertFalse(path.exists())
 
     @mock_container(TestData.Points)
     def test_existed(

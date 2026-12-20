@@ -415,10 +415,19 @@ def is_ngw_container(
         )
 
     def has_metadata(layer: Union[QgsMapLayer, Path]) -> bool:
+        path = container_path(layer)
         try:
-            with closing(
-                make_connection(container_path(layer))
-            ) as connection, closing(connection.cursor()) as cursor:
+            if not path.is_file():
+                return False
+            uri = path.absolute().as_uri() + "?mode=ro"
+            try:
+                database = sqlite3.connect(uri, uri=True)
+            except sqlite3.OperationalError:
+                logger.warning(f"Retrying GeoPackage open: {path}")
+                database = sqlite3.connect(uri, uri=True)
+            with closing(database) as connection, closing(
+                connection.cursor()
+            ) as cursor:
                 cursor.execute(
                     """
                     SELECT count(name)
@@ -428,7 +437,7 @@ def is_ngw_container(
                 )
                 return cursor.fetchone()[0] == 1
         except Exception:
-            logger.exception("Could not get the layer metadata")
+            logger.exception(f"Could not read GeoPackage metadata: {path}")
 
         return False
 
@@ -442,11 +451,7 @@ def is_ngw_container(
         return has_properties(layer) or has_metadata(layer)
 
     elif isinstance(layer, Path):
-        return (
-            layer.is_file()
-            and layer.suffix.lower() == ".gpkg"
-            and has_metadata(layer)
-        )
+        return layer.suffix == ".gpkg" and has_metadata(layer)
 
     return False
 

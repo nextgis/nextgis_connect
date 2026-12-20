@@ -156,6 +156,10 @@ class DetachedEditingPathPreprocessor(QObject):
             if not is_created:
                 return old_source
         elif not is_ngw_container(cached_layer_path):
+            logger.warning(
+                f"Cannot restore {source_path_str}: no readable Connect "
+                f"metadata in {cached_layer_path}"
+            )
             return old_source
         elif self._needs_reconciliation(
             domain_uuid, resource_id, cached_layer_path
