@@ -44,6 +44,7 @@ from nextgis_connect.platform.qgis.utils import (
     wrap_sql_table_name,
     wrap_sql_value,
 )
+from nextgis_connect.platform.sqlite import SqliteReadOnlySession
 from nextgis_connect.plugin.plugin_interface import NgConnectInterface
 from nextgis_connect.shared.types import (
     AttachmentId,
@@ -358,7 +359,11 @@ class AttachmentMetadata:
 
 def make_connection(layer: Union[QgsMapLayer, Path]) -> sqlite3.Connection:
     connection = sqlite3.connect(str(container_path(layer)))
-    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        connection.execute("PRAGMA foreign_keys = ON")
+    except BaseException:
+        connection.close()
+        raise
     return connection
 
 
@@ -414,28 +419,24 @@ def is_ngw_container(
             "ngw_is_detached_layer", defaultValue=False
         )
 
+    def metadata_table_exists(path: Path) -> bool:
+        with SqliteReadOnlySession(path) as cursor:
+            cursor.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name='ngw_metadata'"
+            )
+            return cursor.fetchone() is not None
+
     def has_metadata(layer: Union[QgsMapLayer, Path]) -> bool:
         path = container_path(layer)
         try:
             if not path.is_file():
                 return False
-            uri = path.absolute().as_uri() + "?mode=ro"
             try:
-                database = sqlite3.connect(uri, uri=True)
+                return metadata_table_exists(path)
             except sqlite3.OperationalError:
-                logger.warning(f"Retrying GeoPackage open: {path}")
-                database = sqlite3.connect(uri, uri=True)
-            with closing(database) as connection, closing(
-                connection.cursor()
-            ) as cursor:
-                cursor.execute(
-                    """
-                    SELECT count(name)
-                    FROM sqlite_master
-                    WHERE type='table' AND name='ngw_metadata';
-                    """
-                )
-                return cursor.fetchone()[0] == 1
+                logger.warning(f"Retrying GeoPackage metadata read: {path}")
+                return metadata_table_exists(path)
         except Exception:
             logger.exception(f"Could not read GeoPackage metadata: {path}")
 

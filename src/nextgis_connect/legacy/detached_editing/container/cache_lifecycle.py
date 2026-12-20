@@ -22,6 +22,9 @@ from typing import Optional
 from nextgis_connect.legacy.detached_editing.container.container_factory import (
     DetachedContainerFactory,
 )
+from nextgis_connect.legacy.detached_editing.container.editing import (
+    ContainerReadWriteSession,
+)
 from nextgis_connect.legacy.detached_editing.container.migrations import (
     ContainerMigrator,
 )
@@ -31,7 +34,6 @@ from nextgis_connect.legacy.detached_editing.storage_service_factory import (
 from nextgis_connect.legacy.detached_editing.utils import (
     DetachedContainerMetaData,
     container_metadata,
-    make_connection,
 )
 from nextgis_connect.legacy.ngw.core.ngw_vector_layer import NGWVectorLayer
 from nextgis_connect.legacy.ngw_connection.domain.connection import (
@@ -201,8 +203,7 @@ class CachedDetachedContainerLifecycle:
             "Update detached container connection metadata: "
             f"{metadata.connection_id} -> {connection.id}"
         )
-        with make_connection(container_path) as db_connection:
-            cursor = db_connection.cursor()
+        with ContainerReadWriteSession(container_path) as cursor:
             cursor.execute(
                 """
                 UPDATE ngw_metadata
@@ -210,4 +211,3 @@ class CachedDetachedContainerLifecycle:
                 """,
                 (connection.id, connection.domain_uuid),
             )
-            db_connection.commit()

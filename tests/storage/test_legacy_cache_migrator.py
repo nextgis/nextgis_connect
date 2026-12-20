@@ -17,6 +17,7 @@
 import os
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
@@ -808,7 +809,7 @@ def _write_beta_staged_attachment(
 def _create_beta_schema_index(index_path: Path) -> None:
     """Create an index from a disposable beta storage schema."""
     index_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(str(index_path)) as connection:
+    with closing(sqlite3.connect(str(index_path))) as connection, connection:
         connection.execute(
             """
             CREATE TABLE storage_schema (
@@ -839,7 +840,7 @@ def _create_container(
     has_changes: bool = False,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(str(path)) as connection:
+    with closing(sqlite3.connect(str(path))) as connection:
         connection.execute(
             """
             CREATE TABLE ngw_metadata (

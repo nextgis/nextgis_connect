@@ -22,7 +22,6 @@ import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional
-from urllib.parse import quote
 
 from nextgis_connect.features.synchronization.infrastructure.storage.detached_layer_store import (
     DetachedLayerStore,
@@ -32,6 +31,7 @@ from nextgis_connect.features.synchronization.infrastructure.storage.qgis_projec
     ProjectStorageUsage,
     normalize_used_paths,
 )
+from nextgis_connect.platform.sqlite import SqliteReadOnlySession
 from nextgis_connect.platform.storage.errors import StorageMigrationError
 from nextgis_connect.platform.storage.migration_report import MigrationReport
 from nextgis_connect.platform.storage.models import LayerKey
@@ -438,8 +438,8 @@ class LegacyCacheMigrator:
     def _is_current_index(self, index_path: Path) -> bool:
         """Return whether an index belongs to the current storage schema."""
         try:
-            with sqlite3.connect(str(index_path)) as connection:
-                row = connection.execute(
+            with SqliteReadOnlySession(index_path) as cursor:
+                row = cursor.execute(
                     "SELECT version FROM storage_schema LIMIT 1"
                 ).fetchone()
         except sqlite3.DatabaseError:
@@ -459,11 +459,7 @@ class LegacyCacheMigrator:
     ) -> Optional[_LegacyContainerMetadata]:
         """Read detached metadata without QGIS runtime."""
         try:
-            database_uri = (
-                f"file:{quote(str(path), safe='/')}?mode=ro&immutable=1"
-            )
-            with sqlite3.connect(database_uri, uri=True) as connection:
-                cursor = connection.cursor()
+            with SqliteReadOnlySession(path, immutable=True) as cursor:
                 cursor.execute(
                     """
                     SELECT COUNT(*)

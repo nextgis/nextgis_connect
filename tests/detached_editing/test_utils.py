@@ -14,11 +14,34 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
+import sqlite3
 import unittest
+from pathlib import Path
+
+import pytest
 
 from nextgis_connect.legacy.detached_editing import utils
+from nextgis_connect.legacy.detached_editing.container.editing import (
+    ContainerReadOnlySession,
+    ContainerReadWriteSession,
+)
 from tests.detached_editing.utils import mock_container
 from tests.ng_connect_testcase import NgConnectTestCase, TestData
+
+
+def test_container_read_only_session_rejects_writes(tmp_path: Path) -> None:
+    path = tmp_path / "container.gpkg"
+    with ContainerReadWriteSession(path) as cursor:
+        cursor.execute("CREATE TABLE items (id INTEGER)")
+        cursor.execute("INSERT INTO items VALUES (1)")
+
+    with pytest.raises(utils.ContainerError) as failure:
+        with ContainerReadOnlySession(path) as cursor:
+            cursor.execute("DELETE FROM items")
+    assert isinstance(failure.value.__cause__, sqlite3.OperationalError)
+    with ContainerReadOnlySession(path) as cursor:
+        cursor.execute("SELECT id FROM items")
+        assert cursor.fetchall() == [(1,)]
 
 
 class TestDetachedLayerEditingUtils(NgConnectTestCase):

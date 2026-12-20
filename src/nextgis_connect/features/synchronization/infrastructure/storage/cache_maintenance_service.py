@@ -36,12 +36,14 @@ from nextgis_connect.features.synchronization.infrastructure.storage.qgis_projec
 from nextgis_connect.features.synchronization.infrastructure.storage.storage_cleanup_service import (
     StorageCleanupService,
 )
+from nextgis_connect.legacy.detached_editing.container.editing import (
+    ContainerReadWriteSession,
+)
 from nextgis_connect.legacy.detached_editing.utils import (
     ContainerError,
     container_metadata,
     container_path,
     is_ngw_container,
-    make_connection,
 )
 from nextgis_connect.legacy.ngw_connection.domain.connection import (
     NgwConnection,
@@ -284,8 +286,7 @@ class CacheMaintenanceService:
         connection: NgwConnection,
     ) -> bool:
         try:
-            with make_connection(container_file) as db_connection:
-                cursor = db_connection.cursor()
+            with ContainerReadWriteSession(container_file) as cursor:
                 cursor.execute(
                     """
                     UPDATE ngw_metadata
@@ -293,7 +294,6 @@ class CacheMaintenanceService:
                     """,
                     (connection.id, connection.domain_uuid),
                 )
-                db_connection.commit()
             metadata = container_metadata(container_file)
             is_registered = self.__storage_service.register_detached_container(
                 connection.domain_uuid,

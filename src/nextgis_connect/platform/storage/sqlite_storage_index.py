@@ -19,8 +19,19 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Sequence, Set
+from typing import (
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+)
 
+from nextgis_connect.platform.sqlite import (
+    SqliteReadOnlySession,
+    SqliteReadWriteSession,
+)
 from nextgis_connect.platform.storage.errors import (
     StorageIndexError,
     StorageLeaseError,
@@ -58,7 +69,7 @@ class SqliteStorageIndex:
         """Initialize storage index schema."""
         self._index_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with self._connect() as connection:
+            with self._transaction() as connection:
                 connection.execute("PRAGMA journal_mode = WAL")
                 initialize_schema(connection)
         except sqlite3.DatabaseError as error:
@@ -862,20 +873,15 @@ class SqliteStorageIndex:
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         """Open a transaction-bound SQLite connection."""
-        with self._connect() as connection:
-            try:
-                yield connection
-                connection.commit()
-            except Exception:
-                connection.rollback()
-                raise
+        with SqliteReadWriteSession(self._index_path) as cursor:
+            cursor.execute("PRAGMA busy_timeout = 5000")
+            yield cursor.connection
 
-    def _connect(self) -> sqlite3.Connection:
-        """Open a SQLite connection."""
-        connection = sqlite3.connect(str(self._index_path))
-        connection.execute("PRAGMA busy_timeout = 5000")
-        connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with SqliteReadOnlySession(self._index_path) as cursor:
+            cursor.execute("PRAGMA busy_timeout = 5000")
+            yield cursor.connection
 
     def _entry_values(
         self,

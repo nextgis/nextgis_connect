@@ -15,6 +15,7 @@
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,7 +42,7 @@ def test_schema_creation(tmp_path: Path) -> None:
 
     storage_index.initialize()
 
-    with sqlite3.connect(str(index_path)) as connection:
+    with closing(sqlite3.connect(str(index_path))) as connection:
         cursor = connection.execute(
             """
             SELECT name
@@ -333,7 +334,7 @@ def test_current_schema_is_v1_with_global_layer_identity(
     index_path = tmp_path / "storage.sqlite"
     SqliteStorageIndex(index_path).initialize()
 
-    with sqlite3.connect(str(index_path)) as connection:
+    with closing(sqlite3.connect(str(index_path))) as connection:
         version = connection.execute(
             "SELECT version FROM storage_schema"
         ).fetchone()[0]

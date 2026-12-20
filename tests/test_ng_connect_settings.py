@@ -14,8 +14,11 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
+import sqlite3
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 from qgis.core import QgsApplication, QgsSettings
 from qgis.PyQt.QtCore import QSettings
 
@@ -23,6 +26,36 @@ from nextgis_connect.legacy.settings.ng_connect_settings import (
     NgConnectSettings,
 )
 from nextgis_connect.shared.constants import PLUGIN_SETTINGS_GROUP
+
+
+def test_settings_page_releases_cache_connections(
+    tmp_path: Path, reset_qgis_settings: None
+) -> None:
+    from nextgis_connect.legacy.settings.ui import (
+        ng_connect_settings_page as settings,
+    )
+
+    cache = settings.CacheMaintenanceService()
+    cache.cache_directory = str(tmp_path)
+    connections = []
+    open_database = sqlite3.connect
+
+    def track_connection(*args, **kwargs):
+        connection = open_database(*args, **kwargs)
+        connections.append(connection)
+        return connection
+
+    with patch.object(settings.NgConnectInterface, "instance"), patch.object(
+        sqlite3, "connect", track_connection
+    ):
+        page = settings.NgConnectOptionsPageWidget()
+        try:
+            assert connections
+            for connection in connections:
+                with pytest.raises(sqlite3.ProgrammingError):
+                    connection.execute("SELECT 1")
+        finally:
+            page.deleteLater()
 
 
 def test_switch_to_nextgis_account_refreshes_tree_once() -> None:
