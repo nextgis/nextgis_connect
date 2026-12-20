@@ -68,6 +68,9 @@ class NGWWmsLayer(NGWResource):
             "crs": f"EPSG:{layer_params['srs']['id']}",
             "url": connection_info["url"],
         }
+        if connection_info.get("version") == "wmts-1.0.0":
+            # An empty matrix set lets QGIS select it from WMTS capabilities.
+            uri_params["tileMatrixSet"] = ""
         if "username" in connection_info and "password" in connection_info:
             uri_params.update(
                 {

@@ -83,6 +83,8 @@ class NGWWmsConnection(NGWResource):
             "layers": layer.keyname,
             "styles": "",
         }
+        if self.connection_info.get("version") == "wmts-1.0.0":
+            uri_params["tileMatrixSet"] = ""
         if self.wms.username is not None and self.wms.password is not None:
             uri_params["username"] = self.wms.username
             uri_params["password"] = self.wms.password

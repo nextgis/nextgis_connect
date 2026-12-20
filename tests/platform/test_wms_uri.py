@@ -17,14 +17,57 @@
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from qgis.core import QgsProviderRegistry
 
 from nextgis_connect.legacy.ngw.core import ngw_wms_service
+from nextgis_connect.legacy.ngw.core.ngw_wms_connection import NGWWmsConnection
+from nextgis_connect.legacy.ngw.core.ngw_wms_layer import NGWWmsLayer
 from nextgis_connect.legacy.ngw.core.ngw_wms_service import NGWWmsService
 from nextgis_connect.platform.qgis.wms_uri import QgisWmsUriFactory
 
 
 class TestQgisWmsUriFactory:
+    @pytest.mark.parametrize("version", ["wmts-1.0.0", "1.3.0"])
+    def test_client_layer_and_connection_select_tile_mode(
+        self, qgis_app, version: str
+    ) -> None:
+        connection = MagicMock(spec=NGWWmsConnection)
+        connection.connection_info = {
+            "version": version,
+            "url": "https://example.org/maps",
+            "username": None,
+            "password": None,
+        }
+        connection.wms = SimpleNamespace(**connection.connection_info)
+        layer = SimpleNamespace(keyname="pays", display_name="Pays")
+        connection.layers = [layer]
+        resource = MagicMock(spec=NGWWmsLayer)
+        resource.type_id = NGWWmsLayer.type_id
+        resource.display_name = layer.display_name
+        resource._json = {
+            resource.type_id: {
+                "wmslayers": layer.keyname,
+                "imgformat": "image/png",
+                "srs": {"id": 3857},
+            }
+        }
+        for uri, name, provider in (
+            NGWWmsLayer.layer_params(resource, connection),
+            NGWWmsConnection.params_for_layer(connection, layer),
+        ):
+            assert name == "Pays"
+            assert provider == "wms"
+            metadata = QgsProviderRegistry.instance().providerMetadata(
+                provider
+            )
+            params = metadata.decodeUri(uri)
+            assert params["layers"] == "pays"
+            if version == "wmts-1.0.0":
+                assert params["tileMatrixSet"] == ""
+            else:
+                assert "tileMatrixSet" not in params
+
     def test_creates_qgis_ui_compatible_uri(self, qgis_app) -> None:
         del qgis_app
 
