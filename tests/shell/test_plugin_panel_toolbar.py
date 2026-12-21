@@ -22,7 +22,6 @@ from qgis.PyQt.QtTest import QTest
 from qgis.PyQt.QtWidgets import (
     QAction,
     QActionGroup,
-    QApplication,
     QMainWindow,
     QMenu,
     QStyle,
@@ -220,17 +219,15 @@ class TestPluginPanelToolBar:
         assert actions.settings in toolbar.actions()
         assert actions.help in toolbar.actions()
 
+        popup = extension_button.menu()
+        assert popup is not None
         overflow_actions = []
 
         def capture_overflow_actions() -> None:
-            popup = QApplication.activePopupWidget()
-            if not isinstance(popup, QMenu):
-                return
-
             overflow_actions.extend(popup.actions())
-            popup.close()
+            QTimer.singleShot(0, popup.close)
 
-        QTimer.singleShot(0, capture_overflow_actions)
+        popup.aboutToShow.connect(capture_overflow_actions)
         QTest.mouseClick(
             extension_button,
             Qt.MouseButton.LeftButton,
