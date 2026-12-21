@@ -948,6 +948,8 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
     def __start_plugin_update_check(self) -> None:
         if self.__is_closed or self.__plugin_update_task is not None:
             return
+        if not NgConnectSettings().check_for_updates:
+            return
 
         self.__plugin_update_task = PluginUpdateCheckTask()
         self.__plugin_update_task.signals.finished.connect(
@@ -962,7 +964,7 @@ class NgConnectDock(QgsDockWidget, FORM_CLASS):
         self, result: PluginUpdateCheckResult
     ) -> None:
         self.__plugin_update_task = None
-        if self.__is_closed:
+        if self.__is_closed or not NgConnectSettings().check_for_updates:
             return
 
         update = result.update

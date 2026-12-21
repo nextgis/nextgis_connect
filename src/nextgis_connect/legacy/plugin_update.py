@@ -14,12 +14,13 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
+import json
 import re
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Optional, Sequence
 
 from qgis.core import Qgis, QgsFeedback, QgsNetworkAccessManager, QgsSettings
-from qgis.PyQt.QtCore import QObject, QUrl, pyqtSignal
+from qgis.PyQt.QtCore import QObject, QUrl, QUrlQuery, pyqtSignal
 from qgis.PyQt.QtNetwork import QNetworkReply, QNetworkRequest
 
 from nextgis_connect.legacy.ngw_connection.application.diagnostics.parsers import (
@@ -29,14 +30,19 @@ from nextgis_connect.legacy.ngw_connection.application.diagnostics.parsers impor
 from nextgis_connect.legacy.ngw_connection.domain.connection import (
     update_user_agent_suffix,
 )
+from nextgis_connect.legacy.settings.ng_connect_settings import (
+    NgConnectSettings,
+)
 from nextgis_connect.platform.logging import logger
 from nextgis_connect.platform.qgis.compat import parse_version
 from nextgis_connect.platform.tasks import NgConnectTask
 from nextgis_connect.platform.xml_utils import XmlParseError
+from nextgis_connect.shared.constants import PACKAGE_NAME
 
 PLUGIN_REPOSITORIES_GROUP = "app/plugin_repositories"
 OFFICIAL_REPOSITORY_NAME = "QGIS Official Plugin Repository"
 OFFICIAL_REPOSITORY_URL = "https://plugins.qgis.org/plugins/plugins.xml"
+UPDATE_API_URL = "https://update.nextgis.com/api/query"
 
 
 @dataclass(frozen=True)
@@ -228,6 +234,48 @@ class PluginUpdateChecker:
         )
 
 
+def _check_nextgis_updates(
+    installed: str, feedback: QgsFeedback
+) -> Optional[PluginUpdateCheckResult]:
+    """Return None only when the service cannot answer for this package."""
+    url = QUrl(UPDATE_API_URL)
+    query = QUrlQuery()
+    query.addQueryItem("package", f"{PACKAGE_NAME}:{installed}")
+    query.addQueryItem("event", "startup")
+    url.setQuery(query)
+    request = QNetworkRequest(url)
+    update_user_agent_suffix(request)
+    try:
+        response = QgsNetworkAccessManager.blockingGet(
+            request, "", False, feedback
+        )
+        if response.error() != QNetworkReply.NetworkError.NoError:
+            return None
+        payload = bytes(response.content()).strip()
+        if not payload:
+            return None
+        package = json.loads(payload)["packages"][PACKAGE_NAME]
+        status = package["status"]
+        if status == "up_to_date":
+            return PluginUpdateCheckResult(None, 0, ())
+        if status != "has_update":
+            return None
+        available = package["latest"]["version"]
+        if not isinstance(available, str) or not available.strip():
+            return None
+        update = None
+        if parse_version(available) > parse_version(installed):
+            update = PluginUpdate(
+                installed, available, "NextGIS", UPDATE_API_URL
+            )
+        return PluginUpdateCheckResult(update, 0, ())
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError):
+        logger.debug(
+            "No usable Connect version from the NextGIS update service"
+        )
+        return None
+
+
 class PluginUpdateCheckTaskSignals(QObject):
     finished = pyqtSignal(object)
 
@@ -263,6 +311,17 @@ class PluginUpdateCheckTask(NgConnectTask):
             return False
 
         try:
+            if not NgConnectSettings().check_for_updates:
+                return True
+            installed = PluginVersionProvider.current_version()
+            result = _check_nextgis_updates(installed, self._feedback)
+            if self._feedback.isCanceled():
+                return False
+            if result is not None:
+                self._result = result
+                return True
+            if not NgConnectSettings().check_for_updates:
+                return True
             repositories = (
                 self._repository_reader.read()
                 if self._repositories is None
@@ -270,7 +329,7 @@ class PluginUpdateCheckTask(NgConnectTask):
             )
             self._result = self._update_checker.check(
                 repositories,
-                PluginVersionProvider.current_version(),
+                installed,
                 self._feedback,
             )
             return True

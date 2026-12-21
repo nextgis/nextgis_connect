@@ -277,6 +277,9 @@ class NgConnectOptionsPageWidget(QgsOptionsPageWidget):
             self.__widget.clearCacheButton.setEnabled(True)
 
     def __init_other_settings(self, settings: NgConnectSettings) -> None:
+        self.__widget.checkForUpdatesCheckBox.setChecked(
+            settings.check_for_updates
+        )
         self.__widget.debugEnabledCheckBox.setChecked(
             settings.is_debug_enabled
         )
@@ -394,6 +397,9 @@ class NgConnectOptionsPageWidget(QgsOptionsPageWidget):
         cache_service.cache_max_size = self.CACHE_SIZE_VALUES[cache_size_index]
 
     def __save_other_settings(self, settings: NgConnectSettings) -> None:
+        settings.check_for_updates = (
+            self.__widget.checkForUpdatesCheckBox.isChecked()
+        )
         old_debug_enabled = settings.is_debug_enabled
         new_debug_enabled = self.__widget.debugEnabledCheckBox.isChecked()
         settings.is_debug_enabled = new_debug_enabled

@@ -286,6 +286,16 @@
      </property>
      <layout class="QVBoxLayout" name="verticalLayout_6">
       <item>
+       <widget class="QCheckBox" name="checkForUpdatesCheckBox">
+        <property name="text">
+         <string>Check for updates</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QCheckBox" name="debugEnabledCheckBox">
         <property name="text">
          <string>Enable log messages</string>

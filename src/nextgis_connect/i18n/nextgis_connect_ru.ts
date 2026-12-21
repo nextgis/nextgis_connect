@@ -3313,6 +3313,11 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location filename="../legacy/settings/ui/settings_dialog_base.ui" line="291"/>
+        <source>Check for updates</source>
+        <translation>Проверять наличие обновлений</translation>
+    </message>
+    <message>
+        <location filename="../legacy/settings/ui/settings_dialog_base.ui" line="301"/>
         <source>Enable log messages</source>
         <translation>Включить отладочные сообщения</translation>
     </message>

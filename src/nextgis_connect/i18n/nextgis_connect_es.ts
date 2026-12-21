@@ -3308,6 +3308,11 @@ Are you sure you want to continue?</source>
     </message>
     <message>
         <location filename="../legacy/settings/ui/settings_dialog_base.ui" line="291"/>
+        <source>Check for updates</source>
+        <translation>Buscar actualizaciones</translation>
+    </message>
+    <message>
+        <location filename="../legacy/settings/ui/settings_dialog_base.ui" line="301"/>
         <source>Enable log messages</source>
         <translation>Activar mensajes de registro</translation>
     </message>

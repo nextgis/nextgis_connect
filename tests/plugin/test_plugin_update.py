@@ -14,9 +14,14 @@
 # You should have received a copy of the GNU General Public License along
 # with this program; if not, see <https://www.gnu.org/licenses/>.
 
+import json
+from unittest.mock import Mock
+
+import pytest
 from qgis.core import QgsFeedback, QgsSettings
 from qgis.PyQt.QtNetwork import QNetworkReply
 
+from nextgis_connect.legacy import plugin_update
 from nextgis_connect.legacy.plugin_update import (
     OFFICIAL_REPOSITORY_URL,
     PLUGIN_REPOSITORIES_GROUP,
@@ -207,11 +212,113 @@ def test_read_plugin_repositories_uses_settings_and_official_fallback(
     assert by_url[OFFICIAL_REPOSITORY_URL].can_check is True
 
 
-def test_update_task_uses_repository_reader(
-    qgis_app,
-    monkeypatch,
+@pytest.fixture
+def startup_request(reset_qgis_settings, monkeypatch):
+    monkeypatch.setattr(
+        plugin_update.PluginVersionProvider, "current_version", lambda: "3.2.0"
+    )
+    suffix = Mock()
+    monkeypatch.setattr(plugin_update, "update_user_agent_suffix", suffix)
+    get = Mock()
+    get.return_value.error.return_value = QNetworkReply.NetworkError.NoError
+    monkeypatch.setattr(
+        plugin_update.QgsNetworkAccessManager, "blockingGet", get
+    )
+    return get, suffix
+
+
+@pytest.mark.parametrize(
+    "status,version,expected",
+    [
+        ("has_update", "4.2.5", "4.2.5"),
+        ("has_update", "3.2.0", None),
+        ("has_update", "3.1.0", None),
+        ("up_to_date", None, None),
+    ],
+)
+def test_startup_api_answer_skips_repositories(
+    startup_request, status, version, expected
 ) -> None:
-    del qgis_app
+    get, suffix = startup_request
+    package = {"status": status}
+    if version:
+        package["latest"] = {"version": version, "date": "2026-12-18"}
+    get.return_value.content.return_value = json.dumps(
+        {"packages": {"nextgis_connect": package}}
+    ).encode()
+    reader = Mock()
+    task = PluginUpdateCheckTask(repository_reader=reader)
+    assert task.run()
+    get.assert_called_once()
+    request, authcfg, _, feedback = get.call_args.args
+    assert request.url().toString() == (
+        "https://update.nextgis.com/api/query?package=nextgis_connect:3.2.0&event=startup"
+    )
+    assert not authcfg
+    assert isinstance(feedback, QgsFeedback)
+    suffix.assert_called_once_with(request)
+    reader.read.assert_not_called()
+    assert task.result.checked_repositories == 0
+    update = task.result.update
+    if expected is None:
+        assert update is None
+    else:
+        assert update is not None
+        assert update.available_version == expected
+        assert update.installed_version == "3.2.0"
+
+
+def test_disabled_startup_check_skips_all_requests(startup_request) -> None:
+    get, _ = startup_request
+    settings = plugin_update.NgConnectSettings()
+    settings.check_for_updates = False
+    reader = Mock()
+    task = PluginUpdateCheckTask(repository_reader=reader)
+    assert task.run()
+    get.assert_not_called()
+    reader.read.assert_not_called()
+
+
+def test_cancel_during_startup_request_skips_repositories(
+    startup_request,
+) -> None:
+    get, _ = startup_request
+    reader = Mock()
+    task = PluginUpdateCheckTask(repository_reader=reader)
+
+    def cancel(*args):
+        task.cancel()
+        return get.return_value
+
+    get.side_effect = cancel
+    get.return_value.content.return_value = b""
+    assert not task.run()
+    reader.read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        b"",
+        b"not json",
+        b"{}",
+        b'{"packages":{}}',
+        b'{"packages":{"nextgis_connect":{}}}',
+        b'{"packages":{"nextgis_connect":{"status":"not_found"}}}',
+        b'{"packages":{"nextgis_connect":{"status":"has_update"}}}',
+    ],
+)
+def test_update_task_uses_repository_reader(
+    startup_request, monkeypatch, payload
+) -> None:
+    get, _ = startup_request
+    if payload is None:
+        get.return_value.error.return_value = (
+            QNetworkReply.NetworkError.TimeoutError
+        )
+    else:
+        get.return_value.content.return_value = payload
 
     checked_repositories = []
 
@@ -231,13 +338,8 @@ def test_update_task_uses_repository_reader(
 
     task = PluginUpdateCheckTask(repository_reader=RepositoryReader())
     monkeypatch.setattr(task._update_checker, "check", check)
-    monkeypatch.setattr(
-        "nextgis_connect.legacy.plugin_update.PluginVersionProvider"
-        ".current_version",
-        lambda: "1.0.0",
-    )
-
     assert task.run()
+    get.assert_called_once()
     assert [repository.url for repository in checked_repositories] == [
         "https://custom.example.com/repo.xml"
     ]

@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from qgis.core import QgsApplication, QgsSettings
 from qgis.PyQt.QtCore import QSettings
+from qgis.PyQt.QtWidgets import QCheckBox
 
 from nextgis_connect.legacy.settings.ng_connect_settings import (
     NgConnectSettings,
@@ -54,6 +55,26 @@ def test_settings_page_releases_cache_connections(
             for connection in connections:
                 with pytest.raises(sqlite3.ProgrammingError):
                     connection.execute("SELECT 1")
+        finally:
+            page.deleteLater()
+
+
+def test_update_check_setting_is_saved_only_on_apply(
+    reset_qgis_settings,
+) -> None:
+    from nextgis_connect.legacy.settings.ui import (
+        ng_connect_settings_page as settings,
+    )
+
+    with patch.object(settings.NgConnectInterface, "instance"):
+        page = settings.NgConnectOptionsPageWidget()
+        try:
+            checkbox = page.findChild(QCheckBox, "checkForUpdatesCheckBox")
+            assert checkbox is not None and checkbox.isChecked()
+            checkbox.setChecked(False)
+            assert NgConnectSettings().check_for_updates
+            page.apply()
+            assert not NgConnectSettings().check_for_updates
         finally:
             page.deleteLater()
 

@@ -233,6 +233,21 @@ class NgConnectSettings:
         self.__settings.endGroup()
 
     @property
+    def check_for_updates(self) -> bool:
+        self.__settings.beginGroup(self.__plugin_group)
+        result = self.__settings.value(
+            "other/checkForUpdates", defaultValue=True, type=bool
+        )
+        self.__settings.endGroup()
+        return result
+
+    @check_for_updates.setter
+    def check_for_updates(self, value: bool) -> None:
+        self.__settings.beginGroup(self.__plugin_group)
+        self.__settings.setValue("other/checkForUpdates", value)
+        self.__settings.endGroup()
+
+    @property
     def cache_directory(self) -> str:
         return self.__settings.value(
             self.__plugin_group + "/cache/directory",
