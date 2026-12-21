@@ -92,8 +92,12 @@ class TestMapJsonFields(NgConnectTestCase):
         self.assertTrue(layer.isValid())
 
         parent_resource = mock.Mock()
+        supported_features = {
+            NgwServerFeature.JSON_TYPE,
+            NgwServerFeature.NO_GEOMETRY_LAYERS,
+        }
         parent_resource.connection.has_support_for_feature.side_effect = (
-            lambda feature: feature == NgwServerFeature.JSON_TYPE
+            lambda feature: feature in supported_features
         )
         parent_resource.get_children.return_value = []
 
