@@ -907,10 +907,10 @@ class AttachmentDelegate(WidgetItemDelegate):
         title_edit.setGeometry(_to_local(layout.title_rect))
         desc_edit.setGeometry(_to_local(layout.desc_rect))
 
-        def set_title_focus():
-            title_edit.setFocus()
-
-        QTimer.singleShot(0, set_title_focus)
+        focus_timer = QTimer(title_edit)
+        focus_timer.setSingleShot(True)
+        focus_timer.timeout.connect(title_edit.setFocus)
+        focus_timer.start(0)
 
         # Store reference to the opened editor
         self._current_editor = container

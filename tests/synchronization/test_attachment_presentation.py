@@ -548,6 +548,8 @@ def test_attachment_delegate_preserves_editor_cursor_on_sync(
         editor.deleteLater()
         view.close()
         view.deleteLater()
+        QApplication.sendPostedEvents(editor, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
 
 
 def test_attachment_delegate_handles_description_enter_in_editor(
