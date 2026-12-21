@@ -39,7 +39,7 @@ about[ru]=NextGIS Connect превращает QGIS в многопользов�
 	NextGIS Web на GitHub: https://github.com/nextgis/nextgisweb
 
 	Связаться с нами: https://nextgis.ru/contact
-version=4.2.5
+version=4.3.0
 author=NextGIS
 email=info@nextgis.com
 
@@ -55,6 +55,14 @@ experimental=False
 deprecated=False
 
 changelog=
+	4.3.0
+		- Improved automatic update checks
+		- Fixed missing synchronized layers when opening projects
+		- Fixed a crash when closing the attachment editor
+		- Fixed WMTS layer imports from Web GIS
+		- Refreshed the resource tree when switching to the NextGIS QGIS account in Connect settings
+		- Fixed warnings about unclosed databases when opening settings
+		! Supported NGW versions: 5.4.0 - 5.7.0
 	4.2.5
 		- Restored missing COG authentication references from matching Web GIS connections
 		- Fixed duplicate journal entries after consecutive editing sessions
